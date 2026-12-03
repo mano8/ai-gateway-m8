@@ -275,6 +275,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   spool-repair, offboarding and audit-prune runbooks. Every control cites
   its tests; `tests/test_security_doc.py` fails on a citation that names no
   test and on a control section that cites none and names no other proof.
+  Brought up to date with `T87` and `T88`: a *Deployment examples* control
+  that cites the compose policy tests, a map of the live suite's rows, and
+  corrected asset rows (the KEK and AppRole on `ai-migrate`, both role
+  passwords on `db-init`). It now also states `ALLOW_INTERNAL_HTTP`, the
+  strict X.509 requirement on an operator's Vault certificate, and the test
+  client that must be removed before real use. The stacks build the gateway
+  from source; only a production deployment pins a release.
 
 ### Changed
 

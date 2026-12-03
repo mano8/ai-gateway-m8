@@ -46,18 +46,24 @@ single-host by design: its locks need one kernel and a local filesystem
 (D-45), and every gateway and scheduler process refuses to start on any
 other.
 
+The production stacks therefore set `ALLOW_INTERNAL_HTTP=true`: the gateway
+fetches the issuer's JWKS and calls its revocation API over plain `http` on
+`app_net`, an internal network on that one host. That setting is safe only
+inside the supported topology; it is not a statement that the issuer link is
+encrypted.
+
 ## Assets
 
 | Asset | Where it lives | Who can read it |
 | --- | --- | --- |
 | Provider credentials (platform, tenant and user scope) | AES-256-GCM envelopes in `ai_db`; plaintext only in gateway or scheduler memory for one call | the gateway web and scheduler processes |
-| The KEK (`local`) or the transit key (`vault_transit`) | a Docker secret file on the web and scheduler services; the transit key never leaves Vault | the same two processes |
+| The KEK (`local`) or the transit key (`vault_transit`) | a Docker secret file on the web, scheduler and `ai-migrate` services (settings construction needs it in every run-mode); the transit key never leaves Vault | those three processes |
 | The fingerprint key | a Docker secret file on the web service only | the web process |
 | The OCR receipt seed (Ed25519) | a Docker secret file on the web service only | the web process |
-| Vault AppRole or token | Docker secret files on the web and scheduler services | the same two processes |
+| Vault AppRole | Docker secret files on the web, scheduler and `ai-migrate` services (the production template), or the learning Vault's read-only `vault_approle` volume; the production template holds no Vault token | those three processes |
 | Service-client secrets | held by each client; the gateway holds salted SHA-256 digests only | the client that owns it |
 | Job-context signing seeds | media-service only; the gateway holds public keys | media-service |
-| Database passwords (`ai_owner`, `ai_runtime`) | Docker secrets: `ai_owner` on `ai-migrate` only | the run-mode that needs it |
+| Database passwords (`ai_owner`, `ai_runtime`) | Docker secrets: among the gateway services, `ai_owner` on `ai-migrate` only and `ai_runtime` on web and scheduler only; the stack's `db-init` one-shot holds both to create and re-sync the roles | the run-mode that needs it, and `db-init` |
 | The installation identity (`AI_DEPLOYMENT_ID`) | configuration and `ai_installation`; not secret, but never regenerated | operators |
 | Documents in transit | the OCR spool (`/spool`), then the provider | the web process; the scheduler deletes |
 | Provider-side files | the provider account of the credential version that uploaded them | that account's owner |
@@ -225,6 +231,8 @@ destination.
 only the gateway's own code; they cannot constrain arbitrary code running
 in it. The process runs as `appuser` on a read-only root with no pip, and
 the scheduler holds neither the fingerprint key nor the receipt seed.
+`ai-migrate` holds the KEK too, but it is a one-shot on `data_net` only, with
+no route to `ai_net` or `ai_egress`.
 
 **Residual:** stated in full. Destination filtering would narrow the
 exfiltration channel, not the loss. The destination-allowlist egress proxy
@@ -267,6 +275,11 @@ host; without a credential that yields nothing. Traefik blocks
 `/ai/v1/execute/*` and `/ai/v1/internal/*` at the public router and strips
 `X-Internal-Client`, `X-Internal-Token` and `X-AI-Job-Context`.
 Destination-restricted egress is a named follow-on, not a V1 claim.
+
+The network half is held for every shipped stack by
+`test_compose_policy.py::test_network_posture` (*Deployment examples*,
+below). The Traefik half is proven live by `security-tests-m8`'s `s01`–`s04`
+rows (*Live proofs*, below).
 
 ### DNS rebinding (R-11)
 
@@ -333,6 +346,31 @@ adapter was built:
 A passed provider-side expiry is defense in depth, never proof.
 
 ## Controls
+
+**Live proofs.** Beyond the tests cited in each section, `security-tests-m8`
+(`run --target ai-gateway`, plan step `T88`) checks these controls against
+a running stack. The suite is unreleased (0.8.0). On 2026-10-25, at
+commit `1b92fb7`, it passed in full on `vault_transit_m8`. On
+`encrypted_db_m8` every other row passed, and the restore row passed once
+its own setup was corrected. Its rows, by section:
+
+| Section | Live rows |
+| --- | --- |
+| *Credential storage and decryption*, *Logging, metrics and error disclosure* | `e01`, `u06` (canary keys absent from `pg_dump`, logs, metrics and answers); `s05`–`s07` |
+| *Credential access* | `u01`–`u05`; `f04`, `f05` |
+| *Service clients* | `c02` (no client, wrong secret, unknown client); a registered client **without** a scope is not yet tested |
+| *Job-context forgery, replay and substitution* | `c01`, `c03`–`c10`, including eight concurrent replays redeeming once |
+| *Data-class policy and provider destinations* | `f01`–`f03`, `c11` |
+| *Server-side request forgery and outbound egress* | `d01`–`d04`; `s01`–`s04` for the public router |
+| *Denial of wallet and resource exhaustion* | `f06`, `r01`–`r03` |
+| *Database roles and migrations* | `d05`, `d06`, `b01`, `b02` |
+| *Scheduler lease and fencing*, *Sweepers and recovery* | `t01`; `t02` (Vault stacks) |
+| *Restore* | `x01` |
+
+Not run live yet: replay through a replica whose clock lags, the D-44
+window, every OCR and spool row (OCR is off on every stack), remote
+artifacts, a change between reservation and marker, the `T33` retention
+predicate with settlement blocked, `postgres_m8` and `vault_kv_m8`.
 
 ### Credential storage and decryption
 
@@ -1230,6 +1268,67 @@ Tests:
 `test_repository.py::test_no_service_module_imports_auth_sdk_m8`,
 `test_repository.py::test_every_gateway_placeholder_is_changethis`.
 
+### Deployment examples (T87)
+
+The stacks under `docker_compose/` are part of the security posture, so a
+policy test reads each one, and the production template, as data:
+
+- the web, scheduler and `ai-migrate` services run as uid 1000 with a
+  read-only root, every capability dropped, `no-new-privileges`, and memory
+  and pid limits. None mounts a host path, and no service mounts the Docker
+  socket;
+- each gateway service receives exactly its own secret list (D-42): the
+  receipt seed and fingerprint key on web only, the `ai_owner` password on
+  `ai-migrate` only, the `ai_runtime` password never there;
+- only `ai-migrate` runs Alembic, and web and scheduler start only after it
+  completed. It runs with the scheduler's settings view, on `data_net`
+  only;
+- `app_net`, `data_net` and `ai_net` are internal. Only web, scheduler and
+  Ollama join `ai_net`, and only web and scheduler join `ai_egress`.
+  The scheduler has no port, no router and one replica;
+- the spool is a local volume, never NFS or CIFS, and is sized by the D-45
+  rule;
+- every secret setting is a `<FIELD>_FILE`, never a value. The ratified
+  first-deployment values hold: user BYOK on (Q6), the `restricted`-OCR
+  restore residual not accepted, OCR off (Q12), a 900 s context TTL (Q5)
+  and no API-key introspection;
+- every stack except `postgres_m8` runs in production and strict mode. Vault
+  is reached over `https` with AppRole, and the production template holds no
+  Vault token and no bundled Vault.
+
+What the tests cannot hold, and the operator must:
+
+- **Remove the test client.** Every runnable stack registers the live
+  suite's `security-tests` client, which holds every execute scope and
+  `job-context:issue` under the test issuer's key. A deployment that serves
+  real callers replaces `ai_service_clients.json` with its own clients only.
+- **The learning Vault is learning-only.** `vault_transit_m8` and
+  `vault_kv_m8` keep one unseal share and the root token in a volume. The
+  production template expects an external Vault.
+- **An operator's Vault certificate must pass strict X.509.** Python 3.14
+  verifies TLS in strict mode, so a CA without Authority and Subject Key
+  Identifiers fails the gateway while other clients accept it. The gateway's
+  container healthcheck presents the health-detail credential, so a failed
+  KEK probe makes the container unhealthy rather than shallowly healthy.
+- **`db-init` holds both role passwords.** It runs as root with only
+  `CAP_DAC_READ_SEARCH`, once, before `ai-migrate`.
+
+Tests:
+`test_compose_policy.py::test_gateway_services_are_hardened`,
+`test_compose_policy.py::test_gateway_services_mount_no_host_path`,
+`test_compose_policy.py::test_no_service_mounts_the_docker_socket`,
+`test_compose_policy.py::test_the_per_service_secret_list`,
+`test_compose_policy.py::test_d42_secret_placement`,
+`test_compose_policy.py::test_only_ai_migrate_runs_alembic`,
+`test_compose_policy.py::test_web_and_scheduler_start_after_ai_migrate`,
+`test_compose_policy.py::test_the_scheduler_run_mode`,
+`test_compose_policy.py::test_network_posture`,
+`test_compose_policy.py::test_the_spool_volume`,
+`test_compose_policy.py::test_secrets_are_files_never_values`,
+`test_compose_policy.py::test_the_ratified_first_deployment_values`,
+`test_compose_policy.py::test_production_and_vault_addresses`,
+`test_compose_policy.py::test_the_production_template_holds_no_vault_token`.
+
 ### Supply chain and image provenance (S-12)
 
 The image installs a hash-locked dependency set on the ratified Debian base
@@ -1237,10 +1336,15 @@ digest with the fleet's patch layer, carries no pip, runs as `appuser` and
 supports a read-only root filesystem. CI runs `pip-audit`, `bandit`, Trivy
 and hadolint, with every action pinned by commit SHA. Images are published
 only from a published GitHub release, Trivy-gated, with an SPDX SBOM,
-a keyless cosign signature and build-provenance attestations. Stacks pin the
-image by digest.
+a keyless cosign signature and build-provenance attestations. A production
+deployment pins a released tag or digest, never `latest`, as the
+production template states. The runnable example stacks build the gateway
+from this checkout (`ai-gateway-m8:stack`) until a release exists, and pin
+every other image to an explicit tag.
 
 Tests:
+`test_compose_policy.py::test_the_gateway_is_built_from_this_repository`,
+`test_compose_policy.py::test_every_other_image_is_pinned`,
 `test_repository.py::test_the_dockerfile_never_migrates_and_drops_root`,
 `test_repository.py::test_the_dockerfile_carries_the_debian_patch_layer`,
 `test_service_client_guard.py::test_the_lock_satisfies_the_platform_floor`.
@@ -1263,7 +1367,7 @@ Proven per release outside the test suite: `cosign verify` and
 | V8 Authorization | deny by default; D-05 tiers; owner-only user scope with a superuser stop; `404` on foreign ids; fail-closed data-class policy; dispatch bound to the spool row (*Credential access*, *Data-class policy and provider destinations*) |
 | V11 Cryptography | AES-256-GCM envelopes with AAD and single-use data keys; one Ed25519 key per purpose; rotation by `rewrap`, `refingerprint` and `kid` (*Credential storage and decryption*, *The signed-object rule*) |
 | V12 Secure Communication | TLS always verified; HTTPS for external providers and Vault under production; redirects off; `trust_env=False` (*Server-side request forgery and outbound egress*) |
-| V13 Configuration | fail-fast settings; keys as mode-checked files mounted per service on need (*Configuration and secrets handling*) |
+| V13 Configuration | fail-fast settings; keys as mode-checked files mounted per service on need; hardened, policy-tested deployment stacks (*Configuration and secrets handling*, *Deployment examples*) |
 | V14 Data Protection | data classes and boundaries; no content kept except the spool; private, expiring provider files; redacted `repr` (*Provider-side files*, *Credential storage and decryption*) |
 | V15 Secure Coding and Architecture | hash-locked image, SHA-pinned CI, SBOM, cosign, provenance (*Supply chain and image provenance*) |
 | V16 Security Logging and Error Handling | insert-only audit for the runtime role, mirrored to the log sink; canary tests; closed metric labels (*Logging, metrics and error disclosure*) |
