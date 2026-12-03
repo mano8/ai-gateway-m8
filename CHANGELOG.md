@@ -312,6 +312,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The route walk in the tests uses `fastapi.routing.iter_route_contexts`,
   because FastAPI 0.143 no longer flattens included routers into
   `app.routes`. The earlier execution-route check was vacuous.
+- The Docker publish workflow attests the pushed digest's build provenance
+  with `actions/attest-build-provenance` (also pushed to the registry), so
+  `gh attestation verify` can check a release image; until now its
+  `attestations: write` permission was unused.
 
 ## [0.1.0] - 2026-10-18
 
