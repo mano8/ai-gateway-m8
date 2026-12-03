@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
     from ai_gateway.controllers.audit import Actor  # noqa: PLC0415
     from ai_gateway.core.deps import db_engine  # noqa: PLC0415
-    from ai_gateway.execution.artifacts import accept_residual  # noqa: PLC0415
+    from ai_gateway.execution.artifact_jobs import accept_residual  # noqa: PLC0415
     from ai_gateway.execution.retention import reconcile  # noqa: PLC0415
     from ai_gateway.execution.sweepers import spool_repair  # noqa: PLC0415
 

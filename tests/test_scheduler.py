@@ -40,7 +40,7 @@ from ai_gateway.db_models.installation import ai_scheduler_lease
 from ai_gateway.db_models.registry import ai_provider
 from ai_gateway.execution import artifacts as artifact_module
 from ai_gateway.execution import settlement
-from ai_gateway.execution.artifacts import accept_residual
+from ai_gateway.execution.artifact_jobs import accept_residual
 from ai_gateway.execution.reservation import reserve
 from ai_gateway.execution.sweepers import (
     prune_rate_windows,

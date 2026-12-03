@@ -24,7 +24,7 @@ from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from ai_sdk_m8.schemas import V1_CAPABILITIES, Capability
+from ai_sdk_m8.schemas import Capability
 from ai_sdk_m8.signed import derive_kid, public_key_from_seed
 from pydantic import (
     NonNegativeInt,
@@ -44,6 +44,12 @@ from .service_clients import (
     ServiceClientConfigError,
     ServiceClients,
     parse_service_clients,
+)
+from .setting_parsers import (
+    parse_capabilities,
+    parse_internal_hosts,
+    split_list,
+    valid_port,
 )
 
 #: The fleet's placeholder; refused in every gateway field and every secret.
@@ -73,66 +79,6 @@ ADMISSION_SETTINGS: Final = (
     "AI_RATE_LIMIT_PER_MINUTE",
     "AI_MAX_INFLIGHT_PER_CLIENT",
 )
-
-
-def _split_list(raw: str) -> list[str]:
-    return [item.strip() for item in raw.split(",") if item.strip()]
-
-
-def _parse_capabilities(raw: str | None) -> frozenset[Capability]:
-    if raw is None:
-        return frozenset()
-    names = _split_list(raw)
-    try:
-        capabilities = [Capability(name) for name in names]
-    except ValueError:
-        raise ValueError(
-            "AI_CAPABILITIES_ENABLED names an unknown capability"
-        ) from None
-    if len(set(capabilities)) != len(capabilities):
-        raise ValueError("AI_CAPABILITIES_ENABLED repeats a capability")
-    if not set(capabilities) <= V1_CAPABILITIES:
-        raise ValueError("AI_CAPABILITIES_ENABLED names a capability with no V1 route")
-    return frozenset(capabilities)
-
-
-def _valid_port(text: str) -> int:
-    if not text.isdigit() or not 1 <= int(text) <= 65535:
-        raise ValueError(f"{text!r} is not a TCP port")
-    return int(text)
-
-
-def _label_ok(label: str) -> bool:
-    return (
-        0 < len(label) <= 63
-        and label[0].isalnum()
-        and label[-1].isalnum()
-        and all(c.isalnum() or c == "-" for c in label)
-        and label.isascii()
-        and label == label.lower()
-    )
-
-
-def _hostname_ok(name: str) -> bool:
-    labels = name.split(".")
-    return all(_label_ok(label) for label in labels) and not all(
-        label.isdigit() for label in labels
-    )
-
-
-def _parse_internal_hosts(raw: str | None) -> frozenset[tuple[str, int]]:
-    if raw is None:
-        return frozenset()
-    hosts: set[tuple[str, int]] = set()
-    for entry in _split_list(raw):
-        name, sep, port = entry.rpartition(":")
-        if not sep or not _hostname_ok(name):
-            raise ValueError(
-                f"AI_PROVIDER_ALLOWED_INTERNAL_HOSTS entry {entry!r} is not a "
-                "lower-case name:port pair"
-            )
-        hosts.add((name, _valid_port(port)))
-    return frozenset(hosts)
 
 
 class Settings(ConsumerServiceSettings):
@@ -408,14 +354,14 @@ class Settings(ConsumerServiceSettings):
             self._policy = parse_data_class_policy(self.AI_DATA_CLASS_POLICY)
         except (ServiceClientConfigError, PolicyConfigError) as exc:
             raise ValueError(str(exc)) from None
-        self._capabilities = _parse_capabilities(self.AI_CAPABILITIES_ENABLED)
-        self._internal_hosts = _parse_internal_hosts(
+        self._capabilities = parse_capabilities(self.AI_CAPABILITIES_ENABLED)
+        self._internal_hosts = parse_internal_hosts(
             self.AI_PROVIDER_ALLOWED_INTERNAL_HOSTS
         )
-        ports = _split_list(self.AI_PROVIDER_ALLOWED_EXTERNAL_PORTS)
+        ports = split_list(self.AI_PROVIDER_ALLOWED_EXTERNAL_PORTS)
         if not ports:
             raise ValueError("AI_PROVIDER_ALLOWED_EXTERNAL_PORTS lists no port")
-        self._external_ports = frozenset(_valid_port(p) for p in ports)
+        self._external_ports = frozenset(valid_port(p) for p in ports)
         return self
 
     @model_validator(mode="after")
@@ -527,7 +473,7 @@ class Settings(ConsumerServiceSettings):
             self._kek = load_key_file(self.AI_CREDENTIAL_KEK_FILE, what="the KEK file")
             self._previous_keks = tuple(
                 load_key_file(Path(p), what="a previous KEK file")
-                for p in _split_list(self.AI_CREDENTIAL_KEK_PREVIOUS_FILES or "")
+                for p in split_list(self.AI_CREDENTIAL_KEK_PREVIOUS_FILES or "")
             )
 
     def _load_fingerprint_and_receipt_keys(self) -> None:

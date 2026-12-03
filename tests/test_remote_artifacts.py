@@ -25,15 +25,14 @@ from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
 from ai_gateway.db_models.audit import ai_admin_audit
 from ai_gateway.execution import artifacts as module
 from ai_gateway.execution.__main__ import main
-from ai_gateway.execution.artifacts import (
+from ai_gateway.execution.artifact_jobs import (
     REMOTE_ARTIFACTS,
     ArtifactPolicy,
-    ArtifactScheduler,
     accept_residual,
     backoff,
-    file_name,
-    file_prefix,
 )
+from ai_gateway.execution.artifact_scheduler import ArtifactScheduler
+from ai_gateway.execution.artifacts import file_name, file_prefix
 from ai_gateway.providers.base import ArtifactProofs
 from ai_gateway.providers.mistral import MistralAdapter
 from execution_world import make_credential, make_provider, rotate, run

@@ -48,7 +48,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from functools import partial
-from typing import Generic, TypeVar
+from typing import Final, Generic, TypeVar
 from uuid import UUID
 
 from ai_sdk_m8.schemas import (
@@ -158,6 +158,30 @@ class _Dispatch:
     deadline: Deadline
 
 
+@dataclass(frozen=True)
+class ExecutionRules:
+    """Live reads of the resolution policy and the execution limits."""
+
+    policy: Callable[[], ResolutionPolicy]
+    limits: Callable[[], ExecutionLimits]
+
+
+@dataclass(frozen=True)
+class OcrIdentity:
+    """
+    What OCR needs: the installation id and the receipt signer.
+
+    The id names the D-43 provider artifacts and the signer issues the D-47
+    receipt; without both, OCR is refused before dispatch.
+    """
+
+    deployment_id: str | None = None
+    receipts: ReceiptSigner | None = None
+
+
+_NO_OCR: Final = OcrIdentity()
+
+
 class ExecutionService:
     """Runs one capability request through the D-24 sequence."""
 
@@ -168,21 +192,19 @@ class ExecutionService:
         clients: ClientFactory,
         adapters: Mapping[ProviderType, ProviderAdapter],
         *,
-        policy: Callable[[], ResolutionPolicy],
-        limits: Callable[[], ExecutionLimits],
+        rules: ExecutionRules,
         breakers: Breakers,
-        deployment_id: str | None = None,
-        receipts: ReceiptSigner | None = None,
+        ocr: OcrIdentity = _NO_OCR,
     ) -> None:
         self._engine = engine
         self._store = store
         self._clients = clients
         self._adapters = adapters
-        self._policy = policy
-        self._limits = limits
+        self._policy = rules.policy
+        self._limits = rules.limits
         self._breakers = breakers
-        self._deployment_id = deployment_id
-        self._receipts = receipts
+        self._deployment_id = ocr.deployment_id
+        self._receipts = ocr.receipts
         self._detached: set[asyncio.Future[object]] = set()
 
     async def run(
@@ -557,4 +579,10 @@ class ExecutionService:
             await asyncio.gather(*self._detached, return_exceptions=True)
 
 
-__all__ = ["ExecutionProgress", "ExecutionService", "Executed"]
+__all__ = [
+    "ExecutionProgress",
+    "ExecutionRules",
+    "ExecutionService",
+    "Executed",
+    "OcrIdentity",
+]

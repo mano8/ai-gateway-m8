@@ -64,6 +64,7 @@ from ai_gateway.providers.http import (
     ProviderAnswer,
     ProviderEndpoint,
     ProviderHttpClient,
+    RequestContent,
     credential_headers,
     json_depth,
     parse_json,
@@ -170,7 +171,7 @@ def test_a_json_answer_comes_back_parsed_and_the_request_is_fixed() -> None:
     answer = run(
         call(
             mock_client(handler),
-            json_body={"input": ["a"]},
+            content=RequestContent(json_body={"input": ["a"]}),
             secret=ResolvedSecret(b"sk-test-value"),
         )
     )
@@ -193,7 +194,7 @@ def test_the_base_path_prefixes_every_route_and_query_is_adapter_fixed() -> None
             mock_client(handler, target=target),
             "/v1/files",
             method="GET",
-            query={"page": "0"},
+            content=RequestContent(query={"page": "0"}),
             secret=ResolvedSecret(b"k"),
         )
     )
@@ -279,7 +280,11 @@ def test_an_oversize_request_body_is_refused_before_sending() -> None:
     handler = answering(json_reply({}))
     body = {"input": "x" * (LIMITS.max_request_bytes + 1)}
     failure = failure_of(
-        call(mock_client(handler), json_body=body, secret=ResolvedSecret(b"k"))
+        call(
+            mock_client(handler),
+            content=RequestContent(json_body=body),
+            secret=ResolvedSecret(b"k"),
+        )
     )
     assert failure.code is AiErrorCode.REQUEST_TOO_LARGE and failure.before_send
     assert handler.requests == []
@@ -291,7 +296,11 @@ def test_a_body_that_is_not_json_is_refused_before_sending(
 ) -> None:
     handler = answering(json_reply({}))
     failure = failure_of(
-        call(mock_client(handler), json_body=body, secret=ResolvedSecret(b"k"))
+        call(
+            mock_client(handler),
+            content=RequestContent(json_body=body),
+            secret=ResolvedSecret(b"k"),
+        )
     )
     assert failure.code is AiErrorCode.PROVIDER_REJECTED and failure.before_send
 
@@ -808,7 +817,7 @@ def test_progress_is_recorded_before_the_provider_sees_a_byte() -> None:
             client, _network = socket_client(server.port)
             return await call(
                 client,
-                json_body={"a": 1},
+                content=RequestContent(json_body={"a": 1}),
                 secret=ResolvedSecret(b"k"),
                 progress=progress,
             )
@@ -959,7 +968,9 @@ def test_the_header_canary_never_reaches_a_log_line(
         async with StubServer(Reply(chunks=[b'{"ok":true}'])) as server:
             client, _network = socket_client(server.port)
             await call(
-                client, json_body={"q": 1}, secret=ResolvedSecret(CANARY.encode())
+                client,
+                content=RequestContent(json_body={"q": 1}),
+                secret=ResolvedSecret(CANARY.encode()),
             )
             assert server.requests[0].header("authorization") == f"Bearer {CANARY}"
 

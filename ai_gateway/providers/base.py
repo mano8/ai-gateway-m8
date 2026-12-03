@@ -35,7 +35,13 @@ from pydantic import JsonValue
 from ai_gateway.credentials.store import ResolvedSecret
 
 from .errors import ProviderFailure, refused_before_send
-from .http import Deadline, DispatchProgress, ProviderAnswer, ProviderHttpClient
+from .http import (
+    Deadline,
+    DispatchProgress,
+    ProviderAnswer,
+    ProviderHttpClient,
+    RequestContent,
+)
 from .outputs import RawHit
 
 
@@ -148,7 +154,7 @@ class AdapterCall:
             "POST",
             path,
             deadline=self.deadline,
-            json_body=body,
+            content=RequestContent(json_body=body),
             secret=self.secret,
             progress=self.progress,
             accept=accept,
@@ -166,7 +172,7 @@ class AdapterCall:
             "GET",
             path,
             deadline=self.deadline,
-            query=query,
+            content=RequestContent(query=query),
             secret=self.secret,
             progress=self.progress,
             accept=accept,

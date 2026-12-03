@@ -22,7 +22,7 @@ from starlette.datastructures import Headers
 from starlette.routing import Match
 from starlette.types import Scope
 
-from ai_gateway.controllers import registry
+from ai_gateway.controllers import published_profiles
 from ai_gateway.core.deps import CurrentReader, db_engine, profiles_read_guard
 from ai_gateway.core.execution_guard import authenticate_service_client
 from fastapi_m8 import INTERNAL_CLIENT_HEADER
@@ -59,12 +59,12 @@ router = APIRouter(prefix="/profiles", tags=["profiles"])
 
 def _list() -> list[ProfilePublic]:
     with db_engine.connect() as connection:
-        return registry.list_public_profiles(connection)
+        return published_profiles.list_public_profiles(connection)
 
 
 def _get(profile_key: str) -> ProfilePublic:
     with db_engine.connect() as connection:
-        return registry.get_public_profile(connection, profile_key)
+        return published_profiles.get_public_profile(connection, profile_key)
 
 
 @service_router.get("", response_model=list[ProfilePublic])

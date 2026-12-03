@@ -45,7 +45,7 @@ from ai_gateway.db_models.accounting import (
 from ai_gateway.db_models.credentials import ai_credential
 from ai_gateway.execution.jobs import EmbedJob, RerankJob, StructuredOutputJob
 from ai_gateway.execution.limits import ExecutionLimits
-from ai_gateway.execution.service import ExecutionService
+from ai_gateway.execution.service import ExecutionRules, ExecutionService, OcrIdentity
 from ai_gateway.providers.base import (
     AdapterCall,
     EmbedOutput,
@@ -476,11 +476,9 @@ def service(
         store or deps.credential_store,
         factory or clients(breakers=breakers),
         registry,  # type: ignore[arg-type]
-        policy=lambda: policy,
-        limits=lambda: limits,
+        rules=ExecutionRules(policy=lambda: policy, limits=lambda: limits),
         breakers=breakers,
-        deployment_id=deployment_id,
-        receipts=receipts,
+        ocr=OcrIdentity(deployment_id=deployment_id, receipts=receipts),
     )
 
 

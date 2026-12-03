@@ -74,7 +74,7 @@ from .base import (
     unsupported,
 )
 from .errors import ProviderFailure
-from .http import Deadline, ProviderHttpClient, Upload, route
+from .http import Deadline, ProviderHttpClient, RequestContent, Upload, route
 from .openai_compatible import MODELS, embed_openai, structured_openai
 from .outputs import bounded_count, rejected
 
@@ -382,11 +382,13 @@ class MistralAdapter:
                 FILES,
                 deadline=deadline,
                 secret=secret,
-                query={
-                    "page": str(page),
-                    "page_size": str(PAGE_SIZE),
-                    "purpose": "ocr",
-                },
+                content=RequestContent(
+                    query={
+                        "page": str(page),
+                        "page_size": str(PAGE_SIZE),
+                        "purpose": "ocr",
+                    }
+                ),
             )
             body = _object(answer.body)
             data = body.get("data")

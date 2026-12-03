@@ -42,7 +42,7 @@ from ai_gateway.core import restore_state
 from ai_gateway.core.config import SWEEPER_GRACE_SECONDS
 from ai_gateway.credentials.destruction import destroy_retired
 from ai_gateway.execution import retention, settlement, sweepers
-from ai_gateway.execution.artifacts import ArtifactScheduler
+from ai_gateway.execution.artifact_scheduler import ArtifactScheduler
 from ai_gateway.execution.spool import SpoolLayout
 from ai_gateway.restore import RestorePolicy, advance, release_restore_artifacts
 

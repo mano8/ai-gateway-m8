@@ -29,7 +29,8 @@ from ai_gateway.core.job_context import JobContextPrincipal
 from ai_gateway.core.keyfiles import KeyMaterial
 from ai_gateway.db_models.accounting import ai_execution
 from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
-from ai_gateway.execution.artifacts import ArtifactPolicy, ArtifactScheduler
+from ai_gateway.execution.artifact_jobs import ArtifactPolicy
+from ai_gateway.execution.artifact_scheduler import ArtifactScheduler
 from ai_gateway.execution.jobs import OcrJob
 from ai_gateway.execution.receipts import ReceiptSigner
 from ai_gateway.execution.reservation import occupy

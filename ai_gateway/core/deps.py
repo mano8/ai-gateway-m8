@@ -33,10 +33,11 @@ from fastapi_m8 import (
 
 from ai_gateway.controllers.resolution import ResolutionPolicy
 from ai_gateway.credentials.factory import build_credential_store
-from ai_gateway.execution.artifacts import ArtifactPolicy, ArtifactScheduler
+from ai_gateway.execution.artifact_jobs import ArtifactPolicy
+from ai_gateway.execution.artifact_scheduler import ArtifactScheduler
 from ai_gateway.execution.limits import ExecutionLimits
 from ai_gateway.execution.receipts import ReceiptSigner
-from ai_gateway.execution.service import ExecutionService
+from ai_gateway.execution.service import ExecutionRules, ExecutionService, OcrIdentity
 from ai_gateway.providers.breaker import breakers
 from ai_gateway.providers.http import ClientFactory, ClientLimits
 from ai_gateway.controllers.model_identity import DigestReader
@@ -103,11 +104,12 @@ execution_service = ExecutionService(
     credential_store,
     provider_clients,
     adapters,
-    policy=lambda: ResolutionPolicy.from_settings(settings),
-    limits=lambda: ExecutionLimits.from_settings(settings),
+    rules=ExecutionRules(
+        policy=lambda: ResolutionPolicy.from_settings(settings),
+        limits=lambda: ExecutionLimits.from_settings(settings),
+    ),
     breakers=breakers,
-    deployment_id=settings.deployment_id,
-    receipts=receipt_signer,
+    ocr=OcrIdentity(deployment_id=settings.deployment_id, receipts=receipt_signer),
 )
 #: Every scheduler-owned D-43 transition; ``T33a`` runs its jobs.
 artifact_scheduler = ArtifactScheduler(

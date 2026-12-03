@@ -40,8 +40,7 @@ import json
 import re
 import secrets
 import time
-import zlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final, Literal, Protocol
@@ -50,7 +49,6 @@ from uuid import UUID
 
 import httpx
 from ai_sdk_m8.schemas import AiErrorCode, ProviderBoundary
-from ai_sdk_m8.schemas.errors import ProviderStatusClass
 from ai_sdk_m8.schemas.management import (
     RESERVED_HEADER_PREFIXES,
     AuthType,
@@ -71,11 +69,9 @@ from ai_gateway.credentials.store import ResolvedSecret
 
 from .breaker import Breakers, CircuitBreaker
 from .errors import ProviderFailure, class_of, refused_before_send
+from .response_body import MAX_RESPONSE_JSON_DEPTH, BoundedBody, json_depth, parse_json
 from .retry_after import parse_retry_after
-
-#: Nesting depth beyond which a provider's JSON answer is refused. C-14
-#: names no setting: a capability answer is at most a few levels deep.
-MAX_RESPONSE_JSON_DEPTH: Final = 32
+from .upload import Upload, multipart_body, multipart_frame
 
 #: The ``User-Agent`` of every provider request.
 USER_AGENT: Final = "ai-gateway-m8"
@@ -88,9 +84,6 @@ _HEADER_NAME: Final = re.compile(r"(?:x-[a-z0-9-]{1,60}|api-key)")
 # split the header or smuggle another one.
 _HEADER_VALUE: Final = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,8190}[\x21-\x7e])?")
 _ROUTE: Final = re.compile(r"(?:/[A-Za-z0-9._~%:@!$&'()*+,;=-]+)+")
-# A multipart field name, value, file name or media type the gateway sets:
-# no quote, backslash, CR or LF can reach the part headers.
-_FORM_TOKEN: Final = re.compile(r"[A-Za-z0-9._/+-]{1,200}")
 
 #: httpcore trace events: before connecting, before writing a request.
 _CONNECT_EVENTS: Final = frozenset({"connection.connect_tcp.started"})
@@ -252,162 +245,19 @@ def encode_json_body(body: Mapping[str, object], max_bytes: int) -> bytes:
 
 
 @dataclass(frozen=True)
-class Upload:
-    """One file part and its form fields, for a ``multipart/form-data`` upload."""
-
-    fields: Mapping[str, str]
-    field_name: str
-    file_name: str
-    media_type: str
-    size: int
-    chunks: Callable[[], AsyncIterator[bytes]]
-
-
-def _token(value: str) -> str:
-    if not _FORM_TOKEN.fullmatch(value):
-        raise refused_before_send(AiErrorCode.PROVIDER_REJECTED)
-    return value
-
-
-def multipart_frame(upload: Upload, boundary: str) -> tuple[bytes, bytes]:
-    """The bytes before and after the file content; every token is checked."""
-    parts = [
-        f'--{boundary}\r\nContent-Disposition: form-data; name="{_token(name)}"'
-        f"\r\n\r\n{_token(value)}\r\n"
-        for name, value in upload.fields.items()
-    ]
-    parts.append(
-        f"--{boundary}\r\nContent-Disposition: form-data; "
-        f'name="{_token(upload.field_name)}"; filename="{_token(upload.file_name)}"'
-        f"\r\nContent-Type: {_token(upload.media_type)}\r\n\r\n"
-    )
-    return "".join(parts).encode("ascii"), f"\r\n--{boundary}--\r\n".encode("ascii")
-
-
-async def _multipart_body(
-    head: bytes, upload: Upload, tail: bytes
-) -> AsyncIterator[bytes]:
-    yield head
-    sent = 0
-    try:
-        async for chunk in upload.chunks():
-            sent += len(chunk)
-            if sent > upload.size:
-                break
-            yield chunk
-    except Exception:  # noqa: BLE001 - a source that fails mid-body is typed here
-        raise ProviderFailure(AiErrorCode.PROVIDER_UNREACHABLE) from None
-    if sent != upload.size:
-        # The source changed under the upload: stop rather than send a body
-        # whose length or content differs from what was verified.
-        raise ProviderFailure(AiErrorCode.PROVIDER_UNREACHABLE)
-    yield tail
-
-
-def _rejected() -> ProviderFailure:
-    return ProviderFailure(
-        AiErrorCode.PROVIDER_REJECTED, status_class=ProviderStatusClass.SUCCESS
-    )
-
-
-def _too_large() -> ProviderFailure:
-    return ProviderFailure(
-        AiErrorCode.RESPONSE_TOO_LARGE, status_class=ProviderStatusClass.SUCCESS
-    )
-
-
-def _refuse_constant(_name: str) -> None:
-    raise ValueError("NaN and Infinity are not JSON")
-
-
-def json_depth(value: JsonValue) -> int:
-    """The nesting depth of a parsed JSON value (a scalar is 0)."""
-    deepest = 0
-    stack: list[tuple[JsonValue, int]] = [(value, 1)]
-    while stack:
-        node, level = stack.pop()
-        if isinstance(node, dict):
-            children = list(node.values())
-        elif isinstance(node, list):
-            children = node
-        else:
-            continue
-        deepest = max(deepest, level)
-        stack.extend((child, level + 1) for child in children)
-    return deepest
-
-
-def parse_json(body: bytes, *, max_depth: int = MAX_RESPONSE_JSON_DEPTH) -> JsonValue:
-    """Strict UTF-8 JSON, ``NaN``/``Infinity`` refused, at most ``max_depth`` deep."""
-    if not body:
-        return None
-    try:
-        value: JsonValue = json.loads(
-            body.decode("utf-8"), parse_constant=_refuse_constant
-        )
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        raise _rejected() from None
-    if json_depth(value) > max_depth:
-        raise _rejected()
-    return value
-
-
-def _inflater(content_encoding: str | None) -> zlib._Decompress | None:
-    codings = [c.strip() for c in (content_encoding or "").lower().split(",")]
-    codings = [c for c in codings if c]
-    if codings in ([], ["identity"]):
-        return None
-    if codings in (["gzip"], ["x-gzip"]):
-        return zlib.decompressobj(zlib.MAX_WBITS | 16)
-    if codings == ["deflate"]:
-        return zlib.decompressobj(zlib.MAX_WBITS)
-    raise _rejected()
-
-
-class BoundedBody:
+class RequestContent:
     """
-    One answer's body, counted on the wire **and** after decoding.
+    What one JSON request carries: a body, fixed query parameters, or neither.
 
-    A compressed answer is inflated in steps that never produce more than
-    the bytes still allowed, so a decompression bomb stops at the cap
-    instead of being expanded first.
+    Both are adapter-chosen, never caller input; ``query`` comes from a fixed
+    template's parameters (see :meth:`ProviderHttpClient.request`).
     """
 
-    def __init__(self, content_encoding: str | None, limit: int) -> None:
-        self._limit = limit
-        self._raw = 0
-        self._decoded = bytearray()
-        self._inflater = _inflater(content_encoding)
+    json_body: Mapping[str, object] | None = None
+    query: Mapping[str, str] | None = None
 
-    def feed(self, chunk: bytes) -> None:
-        """Add one raw chunk; refuse once either count passes the cap."""
-        self._raw += len(chunk)
-        if self._raw > self._limit:
-            raise _too_large()
-        if self._inflater is None:
-            self._append(chunk)
-            return
-        room = self._limit - len(self._decoded) + 1
-        try:
-            inflated = self._inflater.decompress(chunk, room)
-        except zlib.error:
-            raise _rejected() from None
-        if self._inflater.unconsumed_tail:
-            raise _too_large()
-        self._append(inflated)
 
-    def _append(self, data: bytes) -> None:
-        if len(self._decoded) + len(data) > self._limit:
-            raise _too_large()
-        self._decoded += data
-
-    def finish(self) -> bytes:
-        """The decoded body; a truncated or trailing-garbage stream is refused."""
-        if self._inflater is not None and (
-            not self._inflater.eof or self._inflater.unused_data
-        ):
-            raise _rejected()
-        return bytes(self._decoded)
+_NO_CONTENT: Final = RequestContent()
 
 
 class _Outcome(Enum):
@@ -601,8 +451,7 @@ class ProviderHttpClient:
         method: Method,
         path: str,
         deadline: Deadline,
-        json_body: Mapping[str, object] | None,
-        query: Mapping[str, str] | None,
+        content: RequestContent,
         secret: ResolvedSecret | None,
         progress: DispatchProgress | None,
     ) -> httpx.Request:
@@ -611,15 +460,15 @@ class ProviderHttpClient:
             "Accept": "application/json",
             **credential_headers(self._endpoint, secret),
         }
-        content = None
-        if json_body is not None:
-            content = encode_json_body(json_body, self._limits.max_request_bytes)
+        body = None
+        if content.json_body is not None:
+            body = encode_json_body(content.json_body, self._limits.max_request_bytes)
             headers["Content-Type"] = "application/json"
         return self._client.build_request(
             method,
             self._url(path),
-            params=dict(query) if query else None,
-            content=content,
+            params=dict(content.query) if content.query else None,
+            content=body,
             headers=headers,
             extensions={"trace": _trace(progress, deadline)},
         )
@@ -630,8 +479,7 @@ class ProviderHttpClient:
         path: str,
         *,
         deadline: Deadline,
-        json_body: Mapping[str, object] | None = None,
-        query: Mapping[str, str] | None = None,
+        content: RequestContent = _NO_CONTENT,
         secret: ResolvedSecret | None = None,
         progress: DispatchProgress | None = None,
         accept: frozenset[int] = frozenset(),
@@ -639,16 +487,15 @@ class ProviderHttpClient:
         """
         Send one request to this provider; its answer, or a closed failure.
 
-        ``path`` is built by :func:`route` from a fixed template and ``query``
-        holds fixed, adapter-chosen parameters, never caller input. ``secret``
+        ``path`` is built by :func:`route` from a fixed template and
+        ``content.query`` holds fixed, adapter-chosen parameters, never caller
+        input. ``secret``
         travels only in its header; ``progress`` is recorded before the first
         byte; ``accept`` lists non-2xx statuses returned to the adapter with
         the body discarded instead of failing — a ``404`` that is evidence
         only. A 2xx answer comes back with its parsed JSON body.
         """
-        request = self._build(
-            method, path, deadline, json_body, query, secret, progress
-        )
+        request = self._build(method, path, deadline, content, secret, progress)
         return await self._send(request, deadline, progress, accept)
 
     async def upload(
@@ -681,7 +528,7 @@ class ProviderHttpClient:
         request = self._client.build_request(
             "POST",
             self._url(path),
-            content=_multipart_body(head, upload, tail),
+            content=multipart_body(head, upload, tail),
             headers=headers,
             extensions={"trace": _trace(progress, deadline)},
         )
@@ -808,6 +655,7 @@ __all__ = [
     "ProviderAnswer",
     "ProviderEndpoint",
     "ProviderHttpClient",
+    "RequestContent",
     "Upload",
     "credential_headers",
     "encode_json_body",
