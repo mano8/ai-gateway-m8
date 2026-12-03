@@ -1153,6 +1153,9 @@ def test_a_settled_row_settles_exactly_once(
 def test_the_full_ocr_lifecycle(runtime: Engine, world: dict[str, uuid.UUID]) -> None:
     now = datetime.now(UTC)
     with runtime.begin() as c:
+        # The capacity row is kept between tests (``pg_harness._KEPT``), so
+        # start from an empty counter as the spool and sweeper suites do.
+        c.execute(update(ai_spool_capacity).values(reserved_bytes=0))
         execution_id = f.execution(c, world, ocr=True)
         c.execute(
             update(ai_spool_capacity).values(
