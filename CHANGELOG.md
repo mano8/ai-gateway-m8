@@ -318,6 +318,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with `actions/attest-build-provenance` (also pushed to the registry), so
   `gh attestation verify` can check a release image; until now its
   `attestations: write` permission was unused.
+- The lock moves `dnspython` 2.9.0 → 2.9.2 (CVE-2026-128089) and
+  `opentelemetry-api` 1.45.1 → 1.45.3 (CVE-2026-126360) with a narrow
+  `--upgrade-package`; no other pin moved.
 
 ## [0.1.0] - 2026-10-18
 
