@@ -77,6 +77,20 @@ class Provider:
         return httpx.Response(200, stream=httpx.ByteStream(json.dumps(body).encode()))
 
 
+def _set_capabilities(
+    monkeypatch: pytest.MonkeyPatch, enabled: frozenset[Capability]
+) -> None:
+    """Patch the parsed capability set for one test.
+
+    pytest 9.2's ``monkeypatch.setattr`` undo deletes a pydantic private
+    attribute instead of restoring it, so the entry is patched in the model's
+    private-attribute dict, which ``setitem`` restores.
+    """
+    private = settings.__pydantic_private__
+    assert private is not None
+    monkeypatch.setitem(private, "_capabilities", enabled)
+
+
 def _reset_capacity() -> None:
     # The capacity row is installation configuration the session keeps.
     with deps.db_engine.begin() as c:
@@ -88,7 +102,7 @@ def spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     root = tmp_path / "spool"
     root.mkdir()
     monkeypatch.setattr(settings, "AI_OCR_SPOOL_DIR", root)
-    monkeypatch.setattr(settings, "_capabilities", frozenset({Capability.OCR}))
+    _set_capabilities(monkeypatch, frozenset({Capability.OCR}))
     monkeypatch.setattr(deps.execution_service, "_receipts", SIGNER)
     _reset_capacity()
     yield root
@@ -500,7 +514,7 @@ def test_an_expired_dispatch_context_is_refused(
 def test_the_family_is_404_without_ocr(
     client: TestClient, spool: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "_capabilities", frozenset())
+    _set_capabilities(monkeypatch, frozenset())
     assert client.post(f"{BASE}/ocr").status_code == 404
     assert client.post(f"{BASE}/ocr/{uuid.uuid4()}:dispatch").status_code == 404
 
