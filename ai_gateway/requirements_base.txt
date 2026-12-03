@@ -8,7 +8,7 @@
 # a narrow `pip-compile --upgrade-package` move once each is on PyPI.
 fastapi-m8[db,postgres]>=4.6.0,<5.0.0
 ai-sdk-m8[jobcontext]>=0.2.0,<0.3.0
-uvicorn>=0.52.1
+uvicorn>=0.54.0
 
 alembic>=1.18.4
 
@@ -20,7 +20,7 @@ cryptography>=48.0.1
 # requests session (D-20).
 hvac>=2.3.0
 
-pydantic>=2.13.4
+pydantic>=2.14.1
 pydantic_settings>=2.14.2
 
 tenacity>=9.2.1
