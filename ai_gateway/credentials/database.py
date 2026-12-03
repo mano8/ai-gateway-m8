@@ -330,7 +330,9 @@ class DatabaseCredentialStore:
         try:
             plaintext = self._decrypt(credential_id, version, execution=execution)
         except (sa.exc.SQLAlchemyError, EnvelopeError, LookupError) as exc:
-            logger.warning(
+            # Logs the exception's type name and a flag, never key material;
+            # the rule matches the word "credential" in the event name.
+            logger.warning(  # nosemgrep
                 "credential.resolution_refused reason=%s execution=%s",
                 type(exc).__name__,
                 execution,

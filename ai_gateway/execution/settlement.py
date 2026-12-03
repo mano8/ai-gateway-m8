@@ -252,6 +252,29 @@ def vacate(connection: Connection, client_id: str) -> None:
     )
 
 
+def _audit_settled(
+    row: RowMapping, status: ExecutionStatus, error: AiErrorCode | None
+) -> None:
+    """Log the structured ``execution`` audit line for one settled row.
+
+    Ids, units and status only — never a content or identity field (S-11).
+    """
+    logger.info(
+        "audit %s",
+        json.dumps(
+            {
+                "trail": "execution",
+                "execution_id": str(row["id"]),
+                "status": status.value,
+                "error_class": None if error is None else error.value,
+                "units": row["reserved_units"],
+                "reservation_day": str(row["reservation_day"]),
+            },
+            sort_keys=True,
+        ),
+    )
+
+
 def close(
     connection: Connection,
     where: sa.ColumnElement[bool],
@@ -299,21 +322,7 @@ def close(
     for row in rows:
         _settle_units(connection, row, charge=charge)
         vacate(connection, row["client_scope_id"])
-        # Ids, units and status only — never a content or identity field (S-11).
-        logger.info(
-            "audit %s",
-            json.dumps(
-                {
-                    "trail": "execution",
-                    "execution_id": str(row["id"]),
-                    "status": status.value,
-                    "error_class": None if error is None else error.value,
-                    "units": row["reserved_units"],
-                    "reservation_day": str(row["reservation_day"]),
-                },
-                sort_keys=True,
-            ),
-        )
+        _audit_settled(row, status, error)
     RESERVATIONS_SETTLED.labels(outcome=status.value).inc(len(rows))
     return [row["id"] for row in rows]
 
