@@ -33,6 +33,7 @@ import base64
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, TypeVar
 
@@ -69,6 +70,18 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
+@dataclass(frozen=True)
+class VaultAuthFiles:
+    """The secret files one auth method reads: a token, or an AppRole pair."""
+
+    token: Path | None = None
+    role_id: Path | None = None
+    secret_id: Path | None = None
+
+
+_NO_AUTH_FILES: Final = VaultAuthFiles()
+
+
 class VaultAccess:
     """An authenticated ``hvac`` client, renewed as its token requires."""
 
@@ -77,9 +90,7 @@ class VaultAccess:
         addr: str,
         auth_method: str,
         *,
-        token_file: Path | None = None,
-        role_id_file: Path | None = None,
-        secret_id_file: Path | None = None,
+        auth_files: VaultAuthFiles = _NO_AUTH_FILES,
         ca_file: Path | None = None,
         timeout_seconds: float = 5.0,
         session_factory: Callable[[Path | None], requests.Session] = vault_session,
@@ -88,9 +99,9 @@ class VaultAccess:
         self._addr = addr
         self._auth_method = auth_method
         self._files = {
-            "token": token_file,
-            "role": role_id_file,
-            "secret": secret_id_file,
+            "token": auth_files.token,
+            "role": auth_files.role_id,
+            "secret": auth_files.secret_id,
         }
         self._ca_file = ca_file
         self._timeout = timeout_seconds
@@ -250,6 +261,7 @@ __all__ = [
     "RELOGIN_AT",
     "TRANSIT_PREFIX",
     "VaultAccess",
+    "VaultAuthFiles",
     "VaultTransitKekProvider",
     "vault_session",
 ]

@@ -18,7 +18,7 @@ from ai_gateway.core.config import Settings
 from .database import DatabaseCredentialStore
 from .fingerprints import FingerprintKeys
 from .kek import KekProvider, LocalKekProvider
-from .vault import VaultAccess, VaultTransitKekProvider
+from .vault import VaultAccess, VaultAuthFiles, VaultTransitKekProvider
 
 
 class UnsupportedBackendError(RuntimeError):
@@ -32,9 +32,11 @@ def _kek_provider(settings: Settings) -> KekProvider:
         access = VaultAccess(
             settings.AI_VAULT_ADDR,
             settings.AI_VAULT_AUTH_METHOD,
-            token_file=settings.AI_VAULT_TOKEN_FILE,
-            role_id_file=settings.AI_VAULT_ROLE_ID_FILE,
-            secret_id_file=settings.AI_VAULT_SECRET_ID_FILE,
+            auth_files=VaultAuthFiles(
+                token=settings.AI_VAULT_TOKEN_FILE,
+                role_id=settings.AI_VAULT_ROLE_ID_FILE,
+                secret_id=settings.AI_VAULT_SECRET_ID_FILE,
+            ),
             ca_file=settings.AI_VAULT_CA_FILE,
             timeout_seconds=settings.AI_CREDENTIAL_RESOLVE_TIMEOUT_SECONDS,
         )

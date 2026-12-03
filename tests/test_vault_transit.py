@@ -37,6 +37,7 @@ from ai_gateway.credentials.fingerprints import FingerprintKeys
 from ai_gateway.credentials.kek import KekError, LocalKekProvider, WrappedKey
 from ai_gateway.credentials.vault import (
     VaultAccess,
+    VaultAuthFiles,
     VaultTransitKekProvider,
     vault_session,
 )
@@ -191,9 +192,11 @@ def access(
     return VaultAccess(
         ADDR,
         method,
-        token_file=token_file or write_key_file("vault-token", STATIC_TOKEN.encode()),
-        role_id_file=write_key_file("vault-role", ROLE_ID.encode()),
-        secret_id_file=write_key_file("vault-secret", SECRET_ID.encode()),
+        auth_files=VaultAuthFiles(
+            token=token_file or write_key_file("vault-token", STATIC_TOKEN.encode()),
+            role_id=write_key_file("vault-role", ROLE_ID.encode()),
+            secret_id=write_key_file("vault-secret", SECRET_ID.encode()),
+        ),
         ca_file=ca_file,
         timeout_seconds=2,
         session_factory=session,
@@ -325,14 +328,18 @@ def test_a_rewritten_token_file_is_read_again(vault: StubVault) -> None:
 def test_a_missing_or_unreadable_auth_file_refuses(
     vault: StubVault, tmp_path: Path
 ) -> None:
-    no_role = VaultAccess(ADDR, "approle", secret_id_file=write_key_file("s2", b"x"))
+    no_role = VaultAccess(
+        ADDR, "approle", auth_files=VaultAuthFiles(secret_id=write_key_file("s2", b"x"))
+    )
     with pytest.raises(KekError, match="not configured"):
         no_role.call(lambda client: client)
     unsafe = tmp_path / "token"
     unsafe.write_text(STATIC_TOKEN)
     unsafe.chmod(0o644)
     with pytest.raises(KekError, match="not readable"):
-        VaultAccess(ADDR, "token_file", token_file=unsafe).call(lambda client: client)
+        VaultAccess(ADDR, "token_file", auth_files=VaultAuthFiles(token=unsafe)).call(
+            lambda client: client
+        )
 
 
 def test_a_refused_login_is_unavailable(vault: StubVault) -> None:
