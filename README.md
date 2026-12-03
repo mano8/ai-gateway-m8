@@ -47,7 +47,9 @@ fleet's services.
   handler binds the request's profile and redeems `(iss, jti)` once, in the
   transaction that records the execution, with `exp` re-asserted on the
   database clock.
-- **Provider client** (`ai_gateway/providers/http.py`, D-20). One
+- **Provider client** (`ai_gateway/providers/http.py`, with the bounded
+  answer reader in `response_body.py` and the upload framing in `upload.py`,
+  D-20). One
   `httpx.AsyncClient` per provider call: redirects never followed,
   `trust_env=False` on the client and its transport (no proxy variables, no
   `.netrc`, no `SSL_CERT_FILE`), TLS verification always on, no connection
@@ -79,7 +81,9 @@ fleet's services.
   OCR execution carries the signed `m8.ai.ocr-receipt.v1` receipt over
   `SHA-256(JCS(OcrResult))`; without `AI_EXECUTION_RECEIPT_KEY_FILE` OCR is
   refused before any request.
-- **Remote artifacts** (`ai_gateway/execution/artifacts.py`, D-43). Each
+- **Remote artifacts** (`ai_gateway/execution/artifacts.py` for the
+  handler, `artifact_jobs.py` and `artifact_scheduler.py` for the scheduler,
+  D-43). Each
   provider-side file is a row from before its first upload byte to a
   deletion proof under the recorded credential version. The scheduler's jobs
   (run by `T33a`) age lost uploads, retire files no call can read, delete

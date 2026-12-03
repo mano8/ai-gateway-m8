@@ -321,6 +321,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The lock moves `dnspython` 2.9.0 → 2.9.2 (CVE-2026-128089) and
   `opentelemetry-api` 1.45.1 → 1.45.3 (CVE-2026-126360) with a narrow
   `--upgrade-package`; no other pin moved.
+- Module structure, for Codacy's size limits (no behaviour change). The
+  scheduler's D-43 jobs move from `execution/artifacts.py` to
+  `execution/artifact_jobs.py` (`ArtifactCleanup`, `ArtifactPolicy`,
+  `accept_residual`) and `execution/artifact_scheduler.py`
+  (`ArtifactScheduler`). The bounded answer reader moves to
+  `providers/response_body.py` and the upload framing to
+  `providers/upload.py`, both still re-exported by `providers/http.py`. The
+  published profile view moves to `controllers/published_profiles.py` and
+  the setting parsers to `core/setting_parsers.py`. `VaultAccess` takes
+  `auth_files=VaultAuthFiles(...)`, `ExecutionService` takes
+  `rules=ExecutionRules(...)` and `ocr=OcrIdentity(...)`, and
+  `ProviderHttpClient.request` takes `content=RequestContent(...)`.
 
 ## [0.1.0] - 2026-10-18
 

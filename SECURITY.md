@@ -674,7 +674,8 @@ controller is bypassed. A credential header name is a lower-case `x-…` name
 or `api-key`, never `x-forwarded-`, `x-internal-` or `x-ai-`, so hop-by-hop,
 routing and gateway headers cannot carry a key.
 
-**The provider client** (`ai_gateway/providers/http.py`, D-20). Each provider
+**The provider client** (`ai_gateway/providers/http.py`, with
+`response_body.py` and `upload.py`, D-20). Each provider
 call gets its own client, closed when the call ends, so no connection, header
 or credential is shared between providers:
 
