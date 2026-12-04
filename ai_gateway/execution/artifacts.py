@@ -17,8 +17,9 @@ first; (c) ``uploading → uploading_unknown_id`` on a lost answer; (g) ``active
 → pending_delete`` in the adapter's ``finally``; (h) closed on the
 provider's deletion proof for the recorded id.
 
-**Scheduler** (:class:`~ai_gateway.execution.artifact_jobs.ArtifactScheduler`,
-in :mod:`ai_gateway.execution.artifact_jobs`): (c) aged ``uploading`` rows; (g)
+**Scheduler** (:class:`~ai_gateway.execution.artifact_scheduler.ArtifactScheduler`,
+in :mod:`~ai_gateway.execution.artifact_jobs` and
+:mod:`~ai_gateway.execution.artifact_scheduler`): (c) aged ``uploading`` rows; (g)
 ``active`` rows of terminal executions or past their deadline plus the
 visibility grace — never a file a call may still read; (h)/(i) deletion with
 retries and backoff until a proof, then ``manual_cleanup_required`` after
