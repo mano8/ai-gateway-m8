@@ -11,7 +11,7 @@ capacity reservation sized from the **signed** ``input_bytes`` rounded up
 to the filesystem's allocation unit (A-4). A context whose ``input_bytes``
 exceeds ``AI_MAX_REQUEST_BYTES`` is refused before any of it. The
 ``options`` part must hash to the signed ``ocr_options_hash``
-(:func:`options_hash`) and name at most ``AI_MAX_OCR_PAGES`` pages; it is
+(:func:`options_hash`, the SDK's C-01 ``ocr_options_hash``) and name at most ``AI_MAX_OCR_PAGES`` pages; it is
 recorded on the row at ``receiving → spooled``, because ``:dispatch``
 carries no body.
 
@@ -27,7 +27,6 @@ reservation released by the terminal transition and the cleaner).
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,8 +37,13 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from ai_sdk_m8.jobcontext import JobContextPhase
-from ai_sdk_m8.schemas import AiErrorCode, Capability, OcrOptions, OcrRequest
-from ai_sdk_m8.signed import canonicalize
+from ai_sdk_m8.schemas import (
+    AiErrorCode,
+    Capability,
+    OcrOptions,
+    OcrRequest,
+    ocr_options_hash,
+)
 from pydantic import JsonValue
 from sqlalchemy import Connection, Engine
 
@@ -62,9 +66,9 @@ _C = ai_spool_capacity
 _SPOOL_PHASES: Final = (ExecutionStatus.RECEIVING.value, ExecutionStatus.SPOOLED.value)
 
 
-def options_hash(options: OcrOptions) -> str:
-    """``SHA-256(JCS(options))`` over the closed model, ``null`` pages included."""
-    return hashlib.sha256(canonicalize(options.model_dump(mode="json"))).hexdigest()
+#: ``SHA-256(JCS(options))`` over the closed model, ``null`` pages included —
+#: the SDK's C-01 definition, the one media-service recomputes (``T14a``).
+options_hash: Final = ocr_options_hash
 
 
 @dataclass(frozen=True)
