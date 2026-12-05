@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The OCR digests are the `ai-sdk-m8` C-01 definitions (`T14a`):
+  `execution.ocr.options_hash` is `ocr_options_hash`, and
+  `execution.receipts.result_sha256` calls `ocr_result_sha256`. The
+  gateway's own copies are gone, so media-service and the media worker
+  recompute exactly what the gateway checks and signs. `receipts.jcs` is the
+  SDK's `canonicalize` under the 32-level response depth cap. The digests are
+  unchanged: a new test pins both to the SDK's shipped known-answer vectors.
+- Requires `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`. The hash lock moves
+  `ai-sdk-m8` from 0.2.0 to 0.3.0 alone.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

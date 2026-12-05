@@ -10,61 +10,38 @@ so a consumer recomputes it from the body it received. The job context's
 ``ocr_options_hash`` are copied verbatim: the receipt binds the result to
 the document and options the context signed.
 
-**JCS of the result.** The SDK's ``canonicalize`` is the signed-payload
-encoder and refuses nesting beyond four levels, while an ``OcrResult``
-nests six (``pages[].images[].bbox``). :func:`jcs` is RFC 8785 under the
-same integer-only rule — every scalar encoded by the SDK's own encoder,
-object keys sorted by UTF-16 code units — bounded only by the response depth
-cap (:data:`~ai_gateway.providers.http.MAX_RESPONSE_JSON_DEPTH`).
+**JCS of the result.** ``result_sha256`` is the SDK's C-01
+``ocr_result_sha256`` (``ai-sdk-m8`` 0.3.0, ``T14a``), the one the media
+worker recomputes. An ``OcrResult`` nests six levels
+(``pages[].images[].bbox``), beyond the signed-payload cap of four, so the
+SDK hashes it under ``OCR_RESULT_MAX_DEPTH``, which equals the response depth
+cap (:data:`~ai_gateway.providers.http.MAX_RESPONSE_JSON_DEPTH`). :func:`jcs`
+is the SDK's ``canonicalize`` under that same bound.
 """
 
 from __future__ import annotations
 
-import hashlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from ai_sdk_m8.jobcontext import JobContextPayload, OcrReceiptPayload
-from ai_sdk_m8.schemas import OcrResult
+from ai_sdk_m8.schemas import OcrResult, ocr_result_sha256
 from ai_sdk_m8.signed import Domain, canonicalize, sign_object
 
 from ai_gateway.core.keyfiles import KeyMaterial
 from ai_gateway.providers.http import MAX_RESPONSE_JSON_DEPTH
 
 
-def _utf16(key: str) -> bytes:
-    return key.encode("utf-16-be", "surrogatepass")
-
-
-def _jcs(value: object, depth: int) -> bytes:
-    if isinstance(value, Mapping):
-        if depth >= MAX_RESPONSE_JSON_DEPTH:
-            raise ValueError("nesting too deep")
-        members = sorted(value.items(), key=lambda item: _utf16(str(item[0])))
-        return (
-            b"{"
-            + b",".join(
-                canonicalize(str(k)) + b":" + _jcs(v, depth + 1) for k, v in members
-            )
-            + b"}"
-        )
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        if depth >= MAX_RESPONSE_JSON_DEPTH:
-            raise ValueError("nesting too deep")
-        return b"[" + b",".join(_jcs(item, depth + 1) for item in value) + b"]"
-    return canonicalize(value)  # the SDK's scalar rule: no float, JCS range
-
-
 def jcs(value: object) -> bytes:
     """RFC 8785 bytes of an integer-only JSON value, nested at most 32 deep."""
-    return _jcs(value, 0)
+    return canonicalize(value, max_depth=MAX_RESPONSE_JSON_DEPTH)
 
 
 def result_sha256(result: OcrResult) -> str:
-    """``SHA-256(JCS(OcrResult))``, lower-case hex."""
-    return hashlib.sha256(jcs(result.model_dump(mode="json"))).hexdigest()
+    """``SHA-256(JCS(OcrResult))``, lower-case hex: the SDK's C-01 digest."""
+    return ocr_result_sha256(result)
 
 
 @dataclass(frozen=True)
