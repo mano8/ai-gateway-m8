@@ -370,7 +370,8 @@ its own setup was corrected. Its rows, by section:
 Not run live yet: replay through a replica whose clock lags, the D-44
 window, every OCR and spool row (OCR is off on every stack), remote
 artifacts, a change between reservation and marker, the `T33` retention
-predicate with settlement blocked, `postgres_m8` and `vault_kv_m8`.
+predicate with settlement blocked, `postgres_m8` and `vault_kv_m8` (whose
+KV rows this repository's `tests/live/test_vault_kv_stack.py` covers).
 
 ### Credential storage and decryption
 
@@ -421,8 +422,27 @@ before its lease ends, and a `403` logs in again once. The token and the
 version's AAD as associated data. Health and execution use only
 `lookup-self`, `encrypt` and `decrypt`, never a read of the key's metadata.
 An unreachable Vault answers `credential_unavailable` for reads and writes,
-never a fallback to another key. The `vault` KV backend is not served by
-this build, and a deployment configured for it refuses to start.
+never a fallback to another key.
+
+**Vault KV (`vault`).** The alternative backend keeps no envelope and no KEK.
+Each credential version is one Vault KV v2 path,
+`<AI_VAULT_KV_PATH_PREFIX>/<AI_DEPLOYMENT_ID>/<credential_id>/v<version>`,
+built from the prefix, the installation id, the credential's UUID and the
+version number only, never from a name or any user-supplied string. A path
+is written once with `cas = 0`. The documented AppRole policy grants
+`create` and `read` on data and no `update`, so Vault itself refuses to
+rewrite a path. It grants no soft delete, `undelete` or `destroy`, and
+`delete` on metadata only. `ai_db` holds the path and the scope-bound
+fingerprint, never the secret. The payload carries the installation id, the
+credential id, the version, the write's `prepare_id`, the provider, the
+scope and the provider's endpoint fingerprint. Every read checks those
+identity fields against this installation and the recorded row (the KV
+backend's stand-in for AAD), so a payload copied or swapped between paths
+answers `credential_unavailable`. Boot and `/health` read the mount's
+`config` and refuse a set `delete_version_after`, which would delete a
+version whatever still needs it. Vault is reached through the same D-20
+session as `vault_transit`. At rest the secret is protected by Vault's
+barrier encryption, not by the gateway.
 
 **Fingerprints.** A fingerprint is HMAC-SHA256 under the fingerprint key over
 the credential's scope and the secret. It can only detect the same key twice
@@ -447,7 +467,13 @@ Tests:
 `test_database_store.py::test_neither_the_kek_nor_the_secret_reaches_a_log_or_an_exception`,
 `test_database_store.py::test_a_slow_database_is_unavailable_within_the_resolve_timeout`,
 `test_database_store.py::test_start_up_refuses_a_missing_generation`,
-`test_database_store.py::test_the_vault_kv_backend_is_not_served_yet`,
+`test_vault_kv.py::test_a_version_is_written_once_at_its_own_path`,
+`test_vault_kv.py::test_the_database_holds_locators_only`,
+`test_vault_kv.py::test_a_swapped_payload_is_unavailable`,
+`test_vault_kv.py::test_a_payload_that_does_not_match_its_row_is_unavailable`,
+`test_vault_kv.py::test_a_mount_that_deletes_versions_by_age_refuses_boot_and_health`,
+`test_vault_kv.py::test_neither_the_token_nor_a_secret_is_ever_shown`,
+`test_vault_kv_routes.py::test_the_canary_never_leaves_the_kv_store`,
 `test_vault_transit.py::test_a_wrapped_key_never_unwraps_for_another_row`,
 `test_vault_transit.py::test_a_redirect_to_another_host_is_never_followed`,
 `test_vault_transit.py::test_proxy_variables_are_ignored_and_tls_is_always_verified`,
@@ -458,6 +484,87 @@ Tests:
 `test_settings_refusals.py::test_plain_http_vault_is_refused_under_production`,
 `test_settings_refusals.py::test_a_key_reused_across_purposes_is_refused`,
 `test_credentials.py::test_the_canary_never_leaves_the_store`.
+
+### Vault KV writes and reconciliation (T24)
+
+On the `vault` backend the secret is written outside the PostgreSQL
+transaction, so a create or a rotation runs C-06's three steps, each
+recoverable:
+
+1. One committed transaction locks the credential and refuses a second
+   write in flight (`409`). It allocates `next_version`, which never moves
+   back, and inserts that version as prepared under a fresh 128-bit
+   `prepare_id`.
+2. The create-only KV write. A lost answer is resolved by reading the path
+   back: the same `prepare_id` means the write landed. Anything else is
+   foreign material. It is never adopted: it burns the version, and the
+   write restarts with the next number.
+3. A second transaction commits the material and moves the pointer, only if
+   the version is still prepared under that `prepare_id` and the pointer
+   still names its base. Only then does the call succeed.
+
+The scheduler's `credentials` job (every 300 s, fenced) recovers, not only
+flags:
+
+- **Prepare recovery.** A version still prepared after
+  `AI_CREDENTIAL_PREPARE_GRACE_SECONDS` is rolled back. Its path is deleted
+  and its row kept as an aborted tombstone, so its number is never reused.
+  A new credential with no committed version becomes `deleted`. A write that
+  lands after its rollback is a stray: its commit is refused, and the next
+  rotation takes a new number.
+- **Reconciliation** lists only `<prefix>/<deployment_id>/`. Another
+  installation on the same mount is never listed or touched. Each path is
+  classified:
+  - an aborted version's own stray is deleted once past the grace;
+  - destroyed material that came back is deleted again;
+  - a path with no version or credential row goes to the D-43 orphan
+    workflow, never a plain delete. Only a restore creates such a path, and
+    it may surface long after the first scan. The same applies to an aborted
+    row whose path holds another write's payload;
+  - a path at or above its credential's `next_version` raises it.
+- **The orphan workflow.** It acts only when the restored database holds
+  the provider whose endpoint fingerprint the payload records, and D-43's
+  listing-scope rule permits a listing under that key. It then deletes this
+  installation's untracked files with the orphan's own secret, and destroys
+  the path after that. Otherwise the path is reported
+  (`ai_vault_orphan_paths{state="manual"}`) and never used.
+- **Material loss.** A committed, undestroyed version whose path is gone,
+  and still absent on a direct read, is marked `material_lost_at` (alert
+  `ai_credential_material_lost`). Every artifact row referencing it moves at
+  once to `manual_cleanup_required (material_lost)`. The schema trigger
+  allows that D-43 transition (l) only with that reason. A lost current
+  version makes the credential `reprovision_required`. Such a row is never
+  revisited, since no secret is left to prove a deletion, and never marked
+  destroyed. Only the audited `accept-residual` closes it.
+- **Deletion and rotation are logical in `ai_db`.** Destruction marks an
+  unreferenced retired version destroyed after every cleanup (D-43), then
+  issues the path's metadata delete, confirmed by a read that finds no
+  path. No KV delete happens while an artifact row references the version,
+  so the cleanup job reads it with a normal KV read.
+
+`tests/live/test_vault_kv_stack.py` repeats the policy, recovery, stray,
+orphan, namespace and material-loss checks against a running `vault_kv_m8`.
+
+Tests:
+`test_vault_kv.py::test_a_write_retried_after_a_lost_answer_is_idempotent`,
+`test_vault_kv.py::test_foreign_material_at_the_path_is_never_adopted`,
+`test_vault_kv.py::test_one_write_in_flight_per_credential`,
+`test_vault_kv.py::test_a_commit_that_was_overtaken_moves_nothing`,
+`test_vault_kv.py::test_a_deleted_credential_keeps_an_artifacts_version_until_its_row_is_gone`,
+`test_vault_kv.py::test_eleven_rotations_keep_an_artifacts_version_one_readable`,
+`test_vault_kv_routes.py::test_foreign_material_burns_its_version_and_the_write_moves_on`,
+`test_vault_kv_routes.py::test_a_create_whose_write_fails_is_rolled_back_by_the_scheduler`,
+`test_vault_kv_reconcile.py::test_a_crash_after_the_prepare_leaves_neither_path_nor_row`,
+`test_vault_kv_reconcile.py::test_a_crash_after_the_kv_write_rolls_the_path_back`,
+`test_vault_kv_reconcile.py::test_a_crash_after_the_commit_is_left_untouched`,
+`test_vault_kv_reconcile.py::test_a_write_delayed_past_its_rollback_never_becomes_current`,
+`test_vault_kv_reconcile.py::test_reconciliation_lists_only_this_installations_namespace`,
+`test_vault_kv_reconcile.py::test_after_a_restore_no_rotation_reuses_a_number_a_path_holds`,
+`test_vault_kv_reconcile.py::test_a_late_write_after_the_first_restore_scan_is_reconciled_as_an_orphan`,
+`test_vault_kv_reconcile.py::test_the_orphan_workflow_reaches_the_provider_before_the_path_is_destroyed`,
+`test_vault_kv_reconcile.py::test_an_orphan_of_an_unknown_provider_or_identity_is_manual`,
+`test_vault_kv_reconcile.py::test_a_path_removed_by_hand_marks_the_material_lost`,
+`test_vault_kv_reconcile.py::test_the_trigger_allows_material_lost_only_with_that_reason`.
 
 ### Credential access (D-05, A-1, A-2)
 
@@ -1109,8 +1216,17 @@ usage rows undercount; V1 offers no reconstruction). Ratification reads only
 the database; the log-sink audit stream and `/spool/.state/restore-events`
 are evidence, not authority. On the database backends, provider files
 created under a version the restored database never saw are beyond reach;
-the residual is recorded and bounded only by provider-side expiry. The
-operator procedure is *Restore* under *Runbooks*.
+the residual is recorded and bounded only by provider-side expiry. On the
+`vault` KV backend those versions survive as paths. The external step is a
+full namespace scan instead (*Vault KV writes and reconciliation*):
+`next_version` is raised above every surviving path, and orphans go through
+the provider workflow. The step completes only after a settled scan that
+began after `vault_quiescent_after` (detection plus
+`AI_VAULT_QUIESCENCE_SECONDS`), so a Vault write released after the first
+scan is still reconciled. For a Vault-side restore (`ai_db` intact),
+`restore reconcile --vault` runs one audited scan and enters no restore
+state. It exits `1` until the scan settles, and `2` on a database backend.
+The operator procedure is *Restore* under *Runbooks*.
 
 Tests:
 `test_restore.py::test_the_high_water_rises_and_a_database_behind_it_is_a_restore`,
@@ -1119,7 +1235,9 @@ Tests:
 `test_restore.py::test_the_steps_run_in_order_and_ratification_waits_for_all_three`,
 `test_restore.py::test_the_budget_stays_held_until_the_next_utc_day_after_ratification`,
 `test_restore.py::test_a_stale_scheduler_takes_no_restore_step`,
-`test_restore.py::test_the_operator_commands`.
+`test_restore.py::test_the_operator_commands`,
+`test_vault_kv_reconcile.py::test_a_vault_restore_completes_only_after_a_scan_begun_past_quiescence`,
+`test_vault_kv_reconcile.py::test_reconcile_vault_is_one_audited_operator_pass`.
 
 ### Credential validation (T25)
 
@@ -1510,6 +1628,12 @@ gateway has no recovery path by design.
 - With `vault_transit` the same holds for the transit key inside Vault: its
   loss, or a Vault restore that lost versions, loses the credentials it
   wrapped.
+- The `vault` KV backend has no KEK. Its secrets are exactly as recoverable
+  as Vault's storage, so back Vault up separately from `ai_db`, under
+  different access. A Vault restore older than `ai_db` loses the versions
+  committed since. `python -m ai_gateway.restore reconcile --vault` marks
+  them `material_lost`: the credential becomes `reprovision_required`, and
+  its owner re-enters the key.
 
 **Fingerprint-key loss is not credential loss.** Fingerprints are
 recomputed from the decrypted secret: configure a new fingerprint key and
@@ -1548,8 +1672,9 @@ After any `ai_db` restore, in this order:
 3. Start the scheduler. It records replay safety once the hold passed,
    runs the external reconciliation (spools cleaned after the snapshot point
    are released and audited as restore artifacts; the residual for provider
-   files the restored database never knew is recorded), and writes the
-   security report — in that order. `python -m ai_gateway.restore status`
+   files the restored database never knew is recorded, or, on `vault` KV,
+   the namespace is scanned until a scan begun after the quiescence period
+   settles), and writes the security report — in that order. `python -m ai_gateway.restore status`
    shows the steps taken.
 4. `python -m ai_gateway.restore ratify --evidence "<ticket>"`, which
    refuses until all three steps are done. It resumes execution and
@@ -1569,9 +1694,15 @@ Consequences to plan for:
   Continuous WAL archiving (point-in-time recovery) shrinks that window;
 - `restricted` external OCR stays refused on those backends (*`restricted`
   OCR and the restore residual*, above);
-- after a Vault-side restore, `restore reconcile --vault` belongs to the
-  `vault` KV backend, which this build does not serve (it exits `2`), and so
-  do the `credential_material_lost` alert and material-loss handling.
+- on the `vault` KV backend, a version newer than the backup survives as
+  an orphan path. It is reconciled with its provider and then destroyed, and
+  the key must still be re-entered. The external step waits for a settled
+  namespace scan that began after `AI_VAULT_QUIESCENCE_SECONDS`;
+- after a Vault-side restore (`ai_db` intact), stop the gateway and the
+  scheduler, then run `python -m ai_gateway.restore reconcile --vault` until
+  it exits `0`. It marks lost material (alert
+  `ai_credential_material_lost`), deletes destroyed material that came back,
+  and reports orphans it may not clean (`ai_vault_orphan_paths`).
 
 ### Remote artifacts
 

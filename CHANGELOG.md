@@ -10,14 +10,55 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The `vault` KV credential backend (`T24`, C-05, C-06, D-43):
+  `AI_CREDENTIAL_STORAGE_BACKEND=vault` is served.
+  - **Storage.** One Vault KV v2 path per credential version,
+    `<AI_VAULT_KV_PATH_PREFIX>/<AI_DEPLOYMENT_ID>/<credential_id>/v<version>`,
+    written once with `cas = 0`; `ai_db` keeps the path and the fingerprint
+    only. The payload binds the installation, credential, version,
+    `prepare_id`, provider and scope, and every read checks them against the
+    recorded row (`credential_unavailable` otherwise). Boot and `/health`
+    refuse a KV mount that sets `delete_version_after`.
+  - **Writes.** Creates and rotations run C-06's prepare → write → commit in
+    two committed transactions around the KV write. A lost answer is resolved
+    by reading the path back; foreign material burns its version and the
+    write restarts with the next number; a second write while one is prepared
+    is `409`.
+  - **Recovery and reconciliation.** The scheduler's `credentials` job (now
+    every 300 s) rolls back versions still prepared after
+    `AI_CREDENTIAL_PREPARE_GRACE_SECONDS`, scans only the installation's
+    namespace, deletes strays and destroyed material that came back, raises
+    `next_version` above every surviving path, sends orphan paths through the
+    D-43 provider workflow (never a plain delete), and marks committed
+    material whose path vanished `material_lost_at`, parking every
+    referencing artifact as `manual_cleanup_required (material_lost)`.
+    Destruction issues the path's metadata delete once nothing needs it.
+  - **Restore.** The restore job's external step is the namespace scan and
+    completes only after a settled scan begun past
+    `AI_VAULT_QUIESCENCE_SECONDS`; `restore reconcile --vault` runs one
+    audited scan after a Vault-side restore (exit `0` settled, `1` rerun,
+    `2` on a database backend).
+  - **Schema.** The D-43 trigger allows `uploading`/`active` →
+    `manual_cleanup_required` with reason `material_lost` (transition (l)).
+  - **Metrics.** `ai_credential_material_lost` and
+    `ai_vault_orphan_paths{state}`.
+  - **Settings.** `AI_VAULT_KV_MOUNT` and `AI_VAULT_KV_PATH_PREFIX` must be
+    plain slash-separated segments; the web service needs the fingerprint key
+    on this backend too.
+  - **Policy.** The documented AppRole policy (`vault_kv_m8`'s bootstrap and
+    `vault_prod_template`) drops `update` on data and adds `read` on the
+    mount `config`: Vault itself refuses to rewrite a path.
+  - **Tests.** A KV v2 stub under the real `hvac` client; the crash, retry,
+    rotation, restore, orphan, namespace and material-loss rows; and
+    `tests/live/test_vault_kv_stack.py` against a running `vault_kv_m8`.
 - Deployment examples (`T87`): gateway-only compose stacks under
   `docker_compose/`.
   - **The stacks.** `postgres_m8` (development), `encrypted_db_m8`
     (production; `database` backend, local KEK, optional local Ollama on
     `ai_net`), `vault_transit_m8` (production; `vault_transit` KEK on a
     learning-only TLS Vault with an AppRole), `vault_kv_m8` (the `vault` KV
-    backend; not bootable until that store is served) and the
-    `vault_prod_template` reference for an external Vault.
+    backend on the same learning Vault) and the `vault_prod_template`
+    reference for an external Vault.
   - **What each runnable stack runs.** The web service, `ai_gateway_scheduler`
     and the `ai-migrate` one-shot built from this repository, their own
     PostgreSQL, the issuer as one `PRIVATE_API_CONSUMERS` row, and a Traefik
@@ -298,9 +339,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keys.
 - `cryptography>=48.0.1` is a direct requirement (the envelope uses it); the
   lock is unchanged except for that annotation.
-- A deployment configured for the `vault` KV backend refuses to start until
-  that store lands (`T24`); `restore reconcile --vault` exits `2` for the
-  same reason.
+- `restore reconcile --vault` exits `2` on a deployment that does not use
+  the `vault` KV backend.
 - `ai_gateway/scheduler.py`, which refused to run, is now the
   `ai_gateway.scheduler` package; the command is unchanged.
 - `hvac>=2.3.0` is a direct requirement. The lock adds `hvac` 2.4.0,
