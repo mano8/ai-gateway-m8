@@ -102,15 +102,14 @@ def _write_routes(router: APIRouter, caller: Callable[..., Caller]) -> None:
         """Store a credential."""
         c.require_user_byok()
         charge_credential_write(db_engine, c.subject)
-        with audited_transaction(db_engine) as tx:
-            return credentials.create_credential(
-                tx,
-                c.actor,
-                c.scope,
-                body,
-                credential_store,
-                settings.AI_MAX_CREDENTIALS_PER_SCOPE,
-            )
+        return credentials.create(
+            db_engine,
+            c.actor,
+            c.scope,
+            body,
+            credential_store,
+            settings.AI_MAX_CREDENTIALS_PER_SCOPE,
+        )
 
     @router.patch("/credentials/{credential_id}", response_model=CredentialPublic)
     def update_credential(
@@ -129,10 +128,9 @@ def _write_routes(router: APIRouter, caller: Callable[..., Caller]) -> None:
         """Store a new current version."""
         c.require_user_byok()
         charge_credential_write(db_engine, c.subject)
-        with audited_transaction(db_engine) as tx:
-            return credentials.rotate_credential(
-                tx, c.actor, c.scope, credential_id, body, credential_store
-            )
+        return credentials.rotate(
+            db_engine, c.actor, c.scope, credential_id, body, credential_store
+        )
 
 
 def _probe_routes(router: APIRouter, caller: Callable[..., Caller]) -> None:

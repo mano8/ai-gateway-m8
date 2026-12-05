@@ -243,7 +243,9 @@ class ArtifactCleanup:
 
     # --- reaching the provider under the recorded version -----------------------
 
-    def _rows(self, status: _S) -> list[RowMapping]:
+    def _rows(
+        self, status: _S, *, where: sa.ColumnElement[bool] | None = None
+    ) -> list[RowMapping]:
         """The due rows of ``status``, oldest first, one batch."""
         a, c, p = _A, ai_credential, ai_provider
         statement = (
@@ -268,6 +270,8 @@ class ArtifactCleanup:
             .order_by(a.c.created_at)
             .limit(BATCH)
         )
+        if where is not None:
+            statement = statement.where(where)
         with self._engine.connect() as connection:
             return list(connection.execute(statement).mappings())
 

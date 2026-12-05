@@ -64,6 +64,15 @@ AUDIT_TABLE_BYTES: Final = Gauge(
 SCHEDULER_LEASE_EPOCH: Final = Gauge(
     "ai_scheduler_lease_epoch", "Epoch of the scheduler lease this process saw"
 )
+CREDENTIAL_MATERIAL_LOST: Final = Counter(
+    "ai_credential_material_lost",
+    "Committed credential versions whose Vault KV path vanished (alert)",
+)
+VAULT_ORPHAN_PATHS: Final = Gauge(
+    "ai_vault_orphan_paths",
+    "Orphan Vault KV paths awaiting provider reconciliation, by closed state",
+    ["state"],
+)
 
 _BREAKER_LEVEL: Final = {
     BreakerState.CLOSED: 0,
@@ -94,5 +103,7 @@ def label_allowlist() -> dict[str, frozenset[str]]:
         "ai_credential_throttled": frozenset({"provider_type"}),
         "ai_audit_table_bytes": frozenset({"table"}),
         "ai_scheduler_lease_epoch": frozenset(),
+        "ai_credential_material_lost": frozenset(),
+        "ai_vault_orphan_paths": frozenset({"state"}),
         "ai_reservations_settled": frozenset({"outcome"}),
     }

@@ -142,5 +142,11 @@ class InMemoryCredentialStore:
         )
         return KeyGenerations({"memory-0": count}, {"memory-0": count})
 
+    kek_version = "memory-0"
+    fingerprint_version = "memory-0"
+
+    def check_coverage(self, connection: Connection) -> None:
+        return None
+
     async def health(self) -> HealthCheckResult:
         return HealthCheckResult.from_bool("credential_store", True)

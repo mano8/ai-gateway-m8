@@ -693,20 +693,51 @@ def test_key_accessors(build: Build) -> None:
     assert plain.previous_fingerprint_key is None
 
 
-def test_vault_backend_loads_no_fingerprint_key(build: Build) -> None:
-    settings = build(
-        AI_CREDENTIAL_STORAGE_BACKEND="vault",
-        AI_CREDENTIAL_KEK_PROVIDER=None,
-        AI_CREDENTIAL_KEK_FILE=None,
-        AI_CREDENTIAL_FINGERPRINT_KEY_FILE=None,
-        AI_VAULT_ADDR="https://vault:8200",
-        AI_VAULT_AUTH_METHOD="token_file",
-        AI_VAULT_TOKEN_FILE=write_key_file("vault-token-2", b"hvs.token"),
-        AI_VAULT_KV_MOUNT="kv",
-        AI_VAULT_KV_PATH_PREFIX="ai-gateway",
+def _vault_backend(**overrides: object) -> dict[str, object]:
+    return {
+        "AI_CREDENTIAL_STORAGE_BACKEND": "vault",
+        "AI_CREDENTIAL_KEK_PROVIDER": None,
+        "AI_CREDENTIAL_KEK_FILE": None,
+        "AI_VAULT_ADDR": "https://vault:8200",
+        "AI_VAULT_AUTH_METHOD": "token_file",
+        "AI_VAULT_TOKEN_FILE": write_key_file("vault-token-2", b"hvs.token"),
+        "AI_VAULT_KV_MOUNT": "kv",
+        "AI_VAULT_KV_PATH_PREFIX": "ai-gateway",
+        **overrides,
+    }
+
+
+def test_the_vault_backend_fingerprints_on_the_web_service_only(build: Build) -> None:
+    web = build(**_vault_backend())
+    assert web.fingerprint_key is not None and web.kek is None
+    refused(
+        build,
+        "AI_CREDENTIAL_FINGERPRINT_KEY_FILE",
+        **_vault_backend(AI_CREDENTIAL_FINGERPRINT_KEY_FILE=None),
     )
-    assert settings.fingerprint_key is None
-    assert settings.kek is None
+    scheduler = build(
+        **_vault_backend(
+            AI_RUN_MODE="scheduler", AI_CREDENTIAL_FINGERPRINT_KEY_FILE=None
+        )
+    )
+    assert scheduler.fingerprint_key is None and scheduler.kek is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("AI_VAULT_KV_MOUNT", "/kv"),
+        ("AI_VAULT_KV_MOUNT", "kv/"),
+        ("AI_VAULT_KV_PATH_PREFIX", "ai-gateway/../other"),
+        ("AI_VAULT_KV_PATH_PREFIX", "ai gateway"),
+        ("AI_VAULT_KV_PATH_PREFIX", "a//b"),
+    ],
+)
+def test_the_kv_mount_and_prefix_are_plain_segments(
+    build: Build, name: str, value: str
+) -> None:
+    refused(build, "slash-separated segments", **_vault_backend(**{name: value}))
+    assert build(**_vault_backend(AI_VAULT_KV_PATH_PREFIX="team/ai_gateway-1"))
 
 
 def test_default_policy_json_round_trips(build: Build) -> None:

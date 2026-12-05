@@ -25,6 +25,12 @@ decrypt round trip of a constant — never a read of the key's metadata, which
 the documented policy does not grant. Vault being unreachable is a
 :class:`~ai_gateway.credentials.kek.KekError` (``credential_unavailable``),
 never a fallback.
+
+**KV v2** (:class:`VaultKv`, the ``vault`` storage backend, ``T24``): one
+create-only (``cas = 0``) write per path, reads of its only version,
+``metadata`` deletes confirmed by a read that finds no path, listings of the
+installation's namespace, and the mount ``config`` read that refuses a set
+``delete_version_after``.
 """
 
 from __future__ import annotations
@@ -257,11 +263,135 @@ class VaultTransitKekProvider:
         self.unwrap(self.wrap(_PROBE, _PROBE), _PROBE)
 
 
+# --- KV v2 (the ``vault`` storage backend, T24) -------------------------------------
+
+#: The mount ``config`` values that mean "versions are never deleted by age".
+_NO_AUTO_DELETE: Final = frozenset({None, 0, "0", "0s", ""})
+
+
+class VaultKv:
+    """
+    The KV v2 operations the ``vault`` backend uses, on one mount.
+
+    Every path is written **once** with ``cas = 0`` (create-only), read at its
+    only version, and destroyed by a ``metadata`` delete (every version and the
+    metadata, D-43). A ``404`` is an absent path, never an error; anything else
+    that fails is a :class:`~ai_gateway.credentials.kek.KekError`.
+    """
+
+    def __init__(self, access: VaultAccess, *, mount: str) -> None:
+        self._access = access
+        self.mount = mount
+
+    def __repr__(self) -> str:
+        return f"VaultKv(mount={self.mount!r}, access={self._access!r})"
+
+    def create(self, path: str, data: dict[str, Any]) -> bool:
+        """Write ``path`` only if it has no version; ``False`` when it already has."""
+
+        def operation(client: hvac.Client) -> bool:
+            try:
+                client.secrets.kv.v2.create_or_update_secret(
+                    path=path, secret=data, cas=0, mount_point=self.mount
+                )
+            except hvac_exceptions.InvalidRequest:
+                return False  # the check-and-set refused: some version exists
+            return True
+
+        return self._access.call(operation)
+
+    def read(self, path: str) -> dict[str, Any] | None:
+        """The data of ``path``'s current version; ``None`` when there is none."""
+
+        def operation(client: hvac.Client) -> dict[str, Any] | None:
+            try:
+                answer = client.secrets.kv.v2.read_secret_version(
+                    path=path, mount_point=self.mount, raise_on_deleted_version=True
+                )
+            except hvac_exceptions.InvalidPath:
+                return None
+            data = _data(answer).get("data")
+            if not isinstance(data, dict):
+                raise KekError("Vault gave no usable answer")
+            return data
+
+        return self._access.call(operation)
+
+    def exists(self, path: str) -> bool:
+        """Whether ``path`` has metadata (any version, deleted or not)."""
+
+        def operation(client: hvac.Client) -> bool:
+            try:
+                _data(
+                    client.secrets.kv.v2.read_secret_metadata(
+                        path=path, mount_point=self.mount
+                    )
+                )
+            except hvac_exceptions.InvalidPath:
+                return False
+            return True
+
+        return self._access.call(operation)
+
+    def destroy(self, path: str) -> bool:
+        """``metadata`` delete of ``path``; ``True`` once a read finds no path."""
+        self._access.call(
+            lambda client: client.secrets.kv.v2.delete_metadata_and_all_versions(
+                path=path, mount_point=self.mount
+            )
+        )
+        return not self.exists(path)
+
+    def list(self, path: str) -> list[str]:
+        """The keys directly under ``path`` (folders end in ``/``); ``[]`` if none."""
+
+        def operation(client: hvac.Client) -> list[str]:
+            try:
+                answer = client.secrets.kv.v2.list_secrets(
+                    path=path, mount_point=self.mount
+                )
+            except hvac_exceptions.InvalidPath:
+                return []
+            keys = _data(answer).get("keys")
+            if not isinstance(keys, list):
+                raise KekError("Vault gave no usable answer")
+            return [str(key) for key in keys]
+
+        return self._access.call(operation)
+
+    def check_mount(self) -> None:
+        """
+        Refuse a mount whose ``config`` deletes versions by age.
+
+        ``delete_version_after`` would delete a version Vault-side regardless of
+        the artifact rows that still need it (D-43), so a set value refuses
+        boot and fails health. Reading the ``config`` is a granted read.
+        """
+        config = _data(
+            self._access.call(
+                lambda client: client.secrets.kv.v2.read_configuration(
+                    mount_point=self.mount
+                )
+            )
+        )
+        if config.get("delete_version_after") not in _NO_AUTO_DELETE:
+            raise KekError(
+                f"the KV mount {self.mount!r} sets delete_version_after; "
+                "versions must never be deleted by age (D-43)"
+            )
+
+    def probe(self) -> None:
+        """``lookup-self`` and the mount check: what every KV use needs."""
+        self._access.call(lambda client: _data(client.auth.token.lookup_self()))
+        self.check_mount()
+
+
 __all__ = [
     "RELOGIN_AT",
     "TRANSIT_PREFIX",
     "VaultAccess",
     "VaultAuthFiles",
+    "VaultKv",
     "VaultTransitKekProvider",
     "vault_session",
 ]

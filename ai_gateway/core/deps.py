@@ -33,6 +33,8 @@ from fastapi_m8 import (
 
 from ai_gateway.controllers.resolution import ResolutionPolicy
 from ai_gateway.credentials.factory import build_credential_store
+from ai_gateway.credentials.kv import VaultKvCredentialStore
+from ai_gateway.credentials.kv_reconcile import KvReconciler
 from ai_gateway.execution.artifact_jobs import ArtifactPolicy
 from ai_gateway.execution.artifact_scheduler import ArtifactScheduler
 from ai_gateway.execution.limits import ExecutionLimits
@@ -118,6 +120,17 @@ artifact_scheduler = ArtifactScheduler(
     provider_clients,
     adapters,
     ArtifactPolicy.from_settings(settings),
+)
+#: The ``vault`` KV backend's recovery and reconciliation (T24); else ``None``.
+kv_reconciler = (
+    KvReconciler(
+        engine._engine,
+        credential_store,
+        grace_seconds=settings.AI_CREDENTIAL_PREPARE_GRACE_SECONDS,
+        cleaner=artifact_scheduler,
+    )
+    if isinstance(credential_store, VaultKvCredentialStore)
+    else None
 )
 #: Probes a credential for ``:validate`` (T25) through the D-20 client.
 credential_validator = CredentialValidator(

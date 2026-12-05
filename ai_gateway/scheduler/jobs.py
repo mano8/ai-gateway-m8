@@ -16,11 +16,14 @@ job                       interval  work
                                     orphan collection, the high-water write
 ``remote_artifacts``      30 s      D-43 (c), (g), (h)/(i), (d)/(e)/(f), (j)/(k),
                                     the platform sweep and the status gauge
-``restore``               30 s      the ``restore-reconcile`` steps
+``restore``               30 s      the ``restore-reconcile`` steps (on
+                                    ``vault`` KV with the namespace scan)
 ``rate_windows``          300 s     rate-window rows older than two windows
 ``occupancy``             300 s     the locked occupancy-counter repair
 ``model_digests``         900 s     the Ollama digest re-check (``T28``)
-``credentials``           3600 s    material destruction of retired versions
+``credentials``           300 s     material destruction of retired versions;
+                                    on ``vault`` KV also C-06 prepare recovery
+                                    and the namespace reconciliation (``T24``)
 ``retention``             3600 s    execution and usage retention, audit bytes
 ========================  ========  ==============================================
 
@@ -41,10 +44,16 @@ from sqlalchemy import Engine
 from ai_gateway.core import restore_state
 from ai_gateway.core.config import SWEEPER_GRACE_SECONDS
 from ai_gateway.credentials.destruction import destroy_retired
+from ai_gateway.credentials.kv_reconcile import KvReconciler
 from ai_gateway.execution import retention, settlement, sweepers
 from ai_gateway.execution.artifact_scheduler import ArtifactScheduler
 from ai_gateway.execution.spool import SpoolLayout
-from ai_gateway.restore import RestorePolicy, advance, release_restore_artifacts
+from ai_gateway.restore import (
+    RestorePolicy,
+    advance,
+    record_vault_scan,
+    release_restore_artifacts,
+)
 
 from .lease import LEASE_TTL_SECONDS, Lease
 
@@ -58,7 +67,7 @@ SCHEDULE: Final[Mapping[str, int]] = {
     "rate_windows": 300,
     "occupancy": 300,
     "model_digests": 900,
-    "credentials": 3600,
+    "credentials": 300,
     "retention": 3600,
 }
 
@@ -110,6 +119,7 @@ class JobContext:
     restore: RestorePolicy
     retention_days: int
     spool_root: Path | None
+    kv: KvReconciler | None = None
 
 
 def _settlement(ctx: JobContext) -> Callable[[Lease], Awaitable[Summary]]:
@@ -141,13 +151,7 @@ def _spool(ctx: JobContext, root: Path) -> Callable[[Lease], Awaitable[Summary]]
     async def run(lease: Lease) -> Summary:
         fence = lease.fence()
         summary: dict[str, object] = {}
-        with ctx.engine.connect() as connection:
-            restoring = bool(
-                connection.execute(
-                    sa.select(restore_state.in_restore_exists())
-                ).scalar()
-            )
-        if restoring:  # spools cleaned after the snapshot point are no alert
+        if _restoring(ctx.engine):  # spools cleaned after the snapshot point: no alert
             summary["restore_released"] = len(
                 release_restore_artifacts(layout, ctx.engine, fence=fence)
             )
@@ -178,9 +182,26 @@ def _remote_artifacts(ctx: JobContext) -> Callable[[Lease], Awaitable[Summary]]:
     return run
 
 
+def _restoring(engine: Engine) -> bool:
+    with engine.connect() as connection:
+        return bool(
+            connection.execute(sa.select(restore_state.in_restore_exists())).scalar()
+        )
+
+
 def _restore(ctx: JobContext) -> Callable[[Lease], Awaitable[Summary]]:
     async def run(lease: Lease) -> Summary:
-        return advance(ctx.engine, ctx.restore, fence=lease.fence())
+        fence = lease.fence()
+        summary: dict[str, object] = {}
+        if ctx.kv is not None and _restoring(ctx.engine):
+            # C-06 external reconciliation: a settled full scan of the namespace
+            # begun after ``vault_quiescent_after`` closes it.
+            scan = await ctx.kv.reconcile(fence)
+            if scan.settled and scan.started_at is not None:
+                record_vault_scan(ctx.engine, scan.started_at, fence=fence)
+            summary["vault_scan"] = scan.summary()
+        summary.update(advance(ctx.engine, ctx.restore, fence=fence))
+        return summary
 
     return run
 
@@ -209,6 +230,8 @@ def _model_digests(ctx: JobContext) -> Callable[[Lease], Awaitable[Summary]]:
 
 def _credentials(ctx: JobContext) -> Callable[[Lease], Awaitable[Summary]]:
     async def run(lease: Lease) -> Summary:
+        if ctx.kv is not None:
+            return await ctx.kv.run(lease.fence())
         return {"destroyed": len(destroy_retired(ctx.engine, fence=lease.fence()))}
 
     return run

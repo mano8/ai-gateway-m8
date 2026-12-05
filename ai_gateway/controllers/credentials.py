@@ -14,6 +14,15 @@ whether an id, a key or a name exists in another scope.
   are scope-bound, so another scope's copy can never be noticed.
 * **Rotate** writes the next version and clears the failure count;
   ``active``, ``invalid`` and ``reprovision_required`` become ``active``.
+* **Two-phase writes.** On the ``vault`` KV backend the secret is written
+  outside the PostgreSQL transaction, so :func:`create` and :func:`rotate` run
+  C-06's three steps: (1) the checks above and the prepared version in one
+  committed transaction; (2) the KV write; (3) the commit, the status change
+  and the audit row in a second one — only then does the call succeed. A
+  path holding foreign material burns its version and the write restarts
+  with the next number; a second write while one is prepared is ``409``. A
+  call that fails between the steps leaves a prepared version the scheduler
+  rolls back after ``AI_CREDENTIAL_PREPARE_GRACE_SECONDS``.
 * **Disable / enable / reconfirm / delete** move the status; every binding
   of the credential follows in the same transaction.
 * ``provider_id``, ``scope_type``, ``tenant_id`` and ``owner_user_id`` are
@@ -42,14 +51,23 @@ from ai_sdk_m8.schemas.management import (
     ScopeType,
 )
 from pydantic import SecretStr
-from sqlalchemy import Connection
+from sqlalchemy import Connection, Engine
 
-from ai_gateway.credentials.store import CredentialIdentity, CredentialStore
+from ai_gateway.credentials.store import (
+    CredentialIdentity,
+    CredentialStore,
+    ForeignMaterialError,
+    PreparedVersion,
+    StoredVersion,
+    TwoPhaseCredentialStore,
+    WriteInFlightError,
+    credential_unavailable,
+)
 from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
 from ai_gateway.db_models.credentials import ai_credential
 from ai_gateway.db_models.registry import ai_provider
 
-from .audit import Actor, AuditedTransaction
+from .audit import Actor, AuditedTransaction, audited_transaction
 from .bindings import sync_credential_status
 from .errors import Conflict, Invalid, NotFound
 from .registry import Row
@@ -57,6 +75,9 @@ from .scopes import Scope
 
 #: A secret shorter than this never shows its last four characters.
 HINT_MIN_LENGTH: Final = 24
+
+#: Versions a two-phase write may burn on foreign material before it gives up.
+FOREIGN_RESTARTS: Final = 3
 
 _NOT_FOUND: Final = "no such credential"
 _C = ai_credential
@@ -236,15 +257,14 @@ def _stamp_first_use(connection: Connection, provider_id: uuid.UUID) -> None:
     )
 
 
-def create_credential(
+def _create_checks(
     tx: AuditedTransaction,
-    actor: Actor,
     scope: Scope,
     body: CredentialCreate,
     store: CredentialStore,
     max_per_scope: int,
-) -> CredentialPublic:
-    """Store a new credential in ``scope``; it is active once this commits."""
+) -> CredentialIdentity:
+    """Lock the provider, check capacity and duplicates, insert ``provisioning``."""
     connection = tx.connection
     _locked_provider(connection, body.provider_id)
     _check_capacity(connection, scope, max_per_scope)
@@ -257,9 +277,19 @@ def create_credential(
     )
     _refuse_duplicate(connection, store, identity, body.secret)
     _insert_provisioning(connection, identity, body, store.backend)
-    stored = store.store(connection, identity, body.secret)
     _stamp_first_use(connection, body.provider_id)
-    row = _locked(connection, _C.c.id == identity.credential_id)
+    return identity
+
+
+def _created(
+    tx: AuditedTransaction,
+    actor: Actor,
+    scope: Scope,
+    body: CredentialCreate,
+    identity: CredentialIdentity,
+    stored: StoredVersion,
+) -> CredentialPublic:
+    row = _locked(tx.connection, _C.c.id == identity.credential_id)
     metadata = {
         "name": body.name,
         "provider_id": body.provider_id,
@@ -269,6 +299,20 @@ def create_credential(
         actor, "credential.create", identity.credential_id, scope.audit(), metadata
     )
     return _public(row)
+
+
+def create_credential(
+    tx: AuditedTransaction,
+    actor: Actor,
+    scope: Scope,
+    body: CredentialCreate,
+    store: CredentialStore,
+    max_per_scope: int,
+) -> CredentialPublic:
+    """Store a new credential in ``scope``; it is active once this commits."""
+    identity = _create_checks(tx, scope, body, store, max_per_scope)
+    stored = store.store(tx.connection, identity, body.secret)
+    return _created(tx, actor, scope, body, identity, stored)
 
 
 def update_credential(
@@ -295,19 +339,28 @@ def update_credential(
     return _public(updated)
 
 
-def rotate_credential(
+def _rotation_checks(
     tx: AuditedTransaction,
-    actor: Actor,
     scope: Scope,
     credential_id: uuid.UUID,
     body: CredentialRotate,
     store: CredentialStore,
-) -> CredentialPublic:
-    """Store a new current version; the previous one is retired."""
+) -> tuple[Row, CredentialIdentity]:
     row = _locked(tx.connection, sa.and_(_C.c.id == credential_id, _visible(scope)))
     identity = _identity(row)
     _refuse_duplicate(tx.connection, store, identity, body.secret)
-    stored = store.replace(tx.connection, identity, body.secret)
+    return row, identity
+
+
+def _rotated(
+    tx: AuditedTransaction,
+    actor: Actor,
+    scope: Scope,
+    row: Row,
+    body: CredentialRotate,
+    stored: StoredVersion,
+) -> CredentialPublic:
+    credential_id = row["id"]
     status = _ACTIVE if row["status"] in _ROTATION_ACTIVATES else row["status"]
     updated = _set(
         tx.connection,
@@ -325,6 +378,107 @@ def rotate_credential(
     }
     tx.credential(actor, "credential.rotate", credential_id, scope.audit(), metadata)
     return _public(updated)
+
+
+def rotate_credential(
+    tx: AuditedTransaction,
+    actor: Actor,
+    scope: Scope,
+    credential_id: uuid.UUID,
+    body: CredentialRotate,
+    store: CredentialStore,
+) -> CredentialPublic:
+    """Store a new current version; the previous one is retired."""
+    row, identity = _rotation_checks(tx, scope, credential_id, body, store)
+    stored = store.replace(tx.connection, identity, body.secret)
+    return _rotated(tx, actor, scope, row, body, stored)
+
+
+# --- C-06's three steps (the ``vault`` KV backend) ------------------------------------
+
+
+def _prepare(
+    store: TwoPhaseCredentialStore,
+    connection: Connection,
+    identity: CredentialIdentity,
+    secret: SecretStr,
+) -> PreparedVersion:
+    try:
+        return store.prepare(connection, identity, secret)
+    except WriteInFlightError:
+        raise Conflict("a write of this credential is still in flight") from None
+
+
+def _write(
+    engine: Engine,
+    store: TwoPhaseCredentialStore,
+    prepared: PreparedVersion,
+    secret: SecretStr,
+) -> PreparedVersion:
+    """Step 2; on foreign material burn the version and prepare the next."""
+    for _restart in range(FOREIGN_RESTARTS):
+        try:
+            store.write(prepared, secret)
+        except ForeignMaterialError:
+            with engine.begin() as connection:
+                store.abort(connection, prepared)
+                prepared = _prepare(store, connection, prepared.credential, secret)
+            continue
+        return prepared
+    raise credential_unavailable()
+
+
+def _commit(
+    store: TwoPhaseCredentialStore, tx: AuditedTransaction, prepared: PreparedVersion
+) -> StoredVersion:
+    stored = store.commit(tx.connection, prepared)
+    if stored is None:  # rolled back by the scheduler, or overtaken
+        raise credential_unavailable()
+    return stored
+
+
+def create(
+    engine: Engine,
+    actor: Actor,
+    scope: Scope,
+    body: CredentialCreate,
+    store: CredentialStore,
+    max_per_scope: int,
+) -> CredentialPublic:
+    """Create a credential on any backend; three steps on ``vault`` KV."""
+    if not isinstance(store, TwoPhaseCredentialStore):
+        with audited_transaction(engine) as tx:
+            return create_credential(tx, actor, scope, body, store, max_per_scope)
+    with audited_transaction(engine) as tx:
+        identity = _create_checks(tx, scope, body, store, max_per_scope)
+        prepared = _prepare(store, tx.connection, identity, body.secret)
+    prepared = _write(engine, store, prepared, body.secret)
+    with audited_transaction(engine) as tx:
+        _locked(tx.connection, _C.c.id == identity.credential_id)
+        stored = _commit(store, tx, prepared)
+        return _created(tx, actor, scope, body, identity, stored)
+
+
+def rotate(
+    engine: Engine,
+    actor: Actor,
+    scope: Scope,
+    credential_id: uuid.UUID,
+    body: CredentialRotate,
+    store: CredentialStore,
+) -> CredentialPublic:
+    """Rotate a credential on any backend; three steps on ``vault`` KV."""
+    if not isinstance(store, TwoPhaseCredentialStore):
+        with audited_transaction(engine) as tx:
+            return rotate_credential(tx, actor, scope, credential_id, body, store)
+    with audited_transaction(engine) as tx:
+        _row, identity = _rotation_checks(tx, scope, credential_id, body, store)
+        prepared = _prepare(store, tx.connection, identity, body.secret)
+    prepared = _write(engine, store, prepared, body.secret)
+    with audited_transaction(engine) as tx:
+        row = _locked(tx.connection, sa.and_(_C.c.id == credential_id, _visible(scope)))
+        stored = _commit(store, tx, prepared)
+        return _rotated(tx, actor, scope, row, body, stored)
 
 
 def _transition(
@@ -442,7 +596,9 @@ def list_remote_artifacts(
 
 
 __all__ = [
+    "FOREIGN_RESTARTS",
     "HINT_MIN_LENGTH",
+    "create",
     "create_credential",
     "delete_credential",
     "disable_credential",
@@ -453,6 +609,7 @@ __all__ = [
     "list_remote_artifacts",
     "list_user_credentials",
     "reconfirm_credential",
+    "rotate",
     "rotate_credential",
     "update_credential",
     "user_credential",

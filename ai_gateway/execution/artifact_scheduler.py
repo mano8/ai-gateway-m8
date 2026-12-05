@@ -25,17 +25,15 @@ from ai_sdk_m8.schemas.management import (
 from sqlalchemy import RowMapping
 
 from ai_gateway.core.errors import GatewayError
+from ai_gateway.credentials.store import ResolvedSecret
 from ai_gateway.db_models.accounting import ai_execution
 from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
 from ai_gateway.db_models.credentials import ai_credential
 from ai_gateway.db_models.registry import ai_provider
 from ai_gateway.providers.base import OcrAdapter
 from ai_gateway.providers.errors import ProviderFailure
-from ai_gateway.providers.http import (
-    Deadline,
-)
+from ai_gateway.providers.http import Deadline, ProviderEndpoint
 
-from .artifacts import _cas, _close, _epoch, _park, file_prefix
 from .artifact_jobs import (
     _TAKEN,
     PARKED_RETRY,
@@ -44,6 +42,7 @@ from .artifact_jobs import (
     ArtifactCleanup,
     ItemClaim,
 )
+from .artifacts import _cas, _close, _epoch, _park, file_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -168,9 +167,15 @@ class ArtifactScheduler(ArtifactCleanup):
         *,
         claim: ItemClaim | None = None,
     ) -> list[UUID]:
-        """(j) a later proof closes a parked row; (k) a late listing un-parks one."""
+        """
+        (j) a later proof closes a parked row; (k) a late listing un-parks one.
+
+        A row parked because its version's material was lost has no secret to
+        prove anything with: only ``accept-residual`` closes it (D-43).
+        """
         moved: list[UUID] = []
-        for row in self._rows(_S.MANUAL_CLEANUP_REQUIRED):
+        lost = _A.c.status_reason.is_distinct_from("material_lost")
+        for row in self._rows(_S.MANUAL_CLEANUP_REQUIRED, where=lost):
             item = self._claim(row, fence, claim)
             if item is _TAKEN:
                 continue
@@ -321,6 +326,52 @@ class ArtifactScheduler(ArtifactCleanup):
         except (ProviderFailure, GatewayError):
             return deleted
         return deleted
+
+    # --- an orphan Vault path's files (D-43, T24) --------------------------------------
+
+    def orphan_listing_permitted(
+        self, scope_type: str, incident_listing_consent: bool | None
+    ) -> bool:
+        """D-43's listing-scope rule for an orphan path's own key."""
+        if scope_type == ScopeType.GLOBAL.value:
+            return self._policy.platform_incident_listing
+        return bool(incident_listing_consent)
+
+    async def clean_orphan(
+        self, provider: RowMapping, secret: ResolvedSecret
+    ) -> bool | None:
+        """
+        Delete every untracked file of this installation's prefix under an
+        orphan path's own key, on the provider the restored database holds.
+
+        ``None`` when the provider type keeps no files (nothing to clean),
+        ``True`` once a complete listing found nothing left that a deletion
+        proof did not close, ``False`` otherwise (the next pass retries).
+        A file an artifact row tracks belongs to that row's cleanup.
+        """
+        adapter = self._adapter(provider)
+        if adapter is None:
+            return None
+        prefix = file_prefix(self._policy.deployment_id)
+        try:
+            async with self._clients.client(
+                ProviderEndpoint.from_row(dict(provider))
+            ) as client:
+                deadline = Deadline.after(self._policy.timeout_seconds)
+                listing = await adapter.list_files(client, secret, deadline, prefix)
+                mine = [f for f in listing.files if f.file_name.startswith(prefix)]
+                tracked = self._tracked([f.file_name for f in mine])
+                proven = True
+                for remote in mine:
+                    if remote.file_name in tracked:
+                        continue
+                    if not await adapter.delete_file(
+                        client, secret, deadline, remote.remote_id
+                    ):
+                        proven = False
+        except (ProviderFailure, GatewayError):
+            return False
+        return proven and listing.complete
 
     # --- the residual acceptance and the gauge --------------------------------------
 

@@ -124,6 +124,61 @@ def _versions_with_context() -> sa.Select[Any]:
     ).join(_C, _C.c.id == _V.c.credential_id)
 
 
+def duplicate_in_scope(
+    connection: Connection,
+    credential: CredentialIdentity,
+    candidates: dict[str, str],
+) -> bool:
+    """
+    Whether another non-deleted credential of the same scope holds a secret
+    whose fingerprints are ``candidates``, as its current version or as a
+    version still being written (a ``vault`` prepare in flight).
+
+    Fingerprints are scope-bound, so only this scope's rows can match; the
+    check compares under every configured fingerprint generation.
+    """
+    match = sa.or_(
+        *(
+            sa.and_(_V.c.fingerprint_key_version == version, _V.c.fingerprint == value)
+            for version, value in candidates.items()
+        )
+    )
+    scope = sa.and_(
+        _C.c.scope_type == credential.scope_type.value,
+        _C.c.tenant_id.is_not_distinct_from(credential.tenant_id),
+        _C.c.owner_user_id.is_not_distinct_from(credential.owner_user_id),
+    )
+    held = sa.or_(
+        _C.c.current_version == _V.c.version,
+        sa.and_(_V.c.material_committed_at.is_(None), _V.c.aborted_at.is_(None)),
+    )
+    statement = (
+        sa.select(_V.c.credential_id)
+        .join(_C, sa.and_(_C.c.id == _V.c.credential_id, held))
+        .where(
+            scope,
+            match,
+            _C.c.id != credential.credential_id,
+            _C.c.status != CredentialStatus.DELETED.value,
+        )
+        .limit(1)
+    )
+    return connection.execute(statement).first() is not None
+
+
+def logical_delete(connection: Connection, credential_id: UUID) -> None:
+    """Mark a credential deleted; every version's material stays (D-43)."""
+    connection.execute(
+        sa.update(_C)
+        .where(_C.c.id == credential_id, _C.c.status != CredentialStatus.DELETED.value)
+        .values(
+            status=CredentialStatus.DELETED.value,
+            deleted_at=sa.func.now(),
+            updated_at=sa.func.now(),
+        )
+    )
+
+
 class DatabaseCredentialStore:
     """Envelope-encrypted versions in ``ai_db``."""
 
@@ -251,58 +306,14 @@ class DatabaseCredentialStore:
     def duplicate_in_scope(
         self, connection: Connection, credential: CredentialIdentity, secret: SecretStr
     ) -> bool:
-        """
-        Whether another non-deleted credential of the same scope holds ``secret``
-        as its current version.
-
-        Fingerprints are scope-bound, so only this scope's rows can match; the
-        check compares under every configured fingerprint generation.
-        """
-        candidates = self.fingerprints(credential, secret)
-        match = sa.or_(
-            *(
-                sa.and_(
-                    _V.c.fingerprint_key_version == version, _V.c.fingerprint == value
-                )
-                for version, value in candidates.items()
-            )
+        """Whether another live credential of the scope holds ``secret`` now."""
+        return duplicate_in_scope(
+            connection, credential, self.fingerprints(credential, secret)
         )
-        scope = sa.and_(
-            _C.c.scope_type == credential.scope_type.value,
-            _C.c.tenant_id.is_not_distinct_from(credential.tenant_id),
-            _C.c.owner_user_id.is_not_distinct_from(credential.owner_user_id),
-        )
-        statement = (
-            sa.select(_V.c.credential_id)
-            .join(
-                _C,
-                sa.and_(
-                    _C.c.id == _V.c.credential_id, _C.c.current_version == _V.c.version
-                ),
-            )
-            .where(
-                scope,
-                match,
-                _C.c.id != credential.credential_id,
-                _C.c.status != CredentialStatus.DELETED.value,
-            )
-            .limit(1)
-        )
-        return connection.execute(statement).first() is not None
 
     def delete(self, connection: Connection, credential_id: UUID) -> None:
         """Logical deletion; the material stays until D-43 allows destruction."""
-        connection.execute(
-            sa.update(_C)
-            .where(
-                _C.c.id == credential_id, _C.c.status != CredentialStatus.DELETED.value
-            )
-            .values(
-                status=CredentialStatus.DELETED.value,
-                deleted_at=sa.func.now(),
-                updated_at=sa.func.now(),
-            )
-        )
+        logical_delete(connection, credential_id)
 
     def destroy(
         self, connection: Connection, credential_id: UUID, version: int
@@ -501,5 +512,7 @@ __all__ = [
     "MATERIAL_COLUMNS",
     "DatabaseCredentialStore",
     "KeyCoverageError",
+    "duplicate_in_scope",
     "identity_of",
+    "logical_delete",
 ]

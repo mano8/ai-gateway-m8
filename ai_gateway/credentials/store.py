@@ -168,16 +168,84 @@ class CredentialStore(Protocol):
     def generations(self, connection: Connection) -> KeyGenerations:
         """Rows per KEK and fingerprint-key generation."""
 
+    @property
+    def kek_version(self) -> str | None:
+        """The KEK generation new versions are wrapped under (none on KV)."""
+
+    @property
+    def fingerprint_version(self) -> str:
+        """The fingerprint-key generation new versions use."""
+
+    def check_coverage(self, connection: Connection) -> None:
+        """Start-up: refuse while stored rows need a key or mount not held."""
+
     async def health(self) -> HealthCheckResult:
         """``/health``: the store and its key provider can serve a resolution."""
+
+
+class WriteInFlightError(RuntimeError):
+    """Another write of this credential is still prepared (one at a time, C-06)."""
+
+
+class ForeignMaterialError(RuntimeError):
+    """The version's KV path holds another write's material; never adopted."""
+
+
+@dataclass(frozen=True)
+class PreparedVersion:
+    """Step 1 of a ``vault`` write: the allocated version, not yet current."""
+
+    credential: CredentialIdentity
+    version: int
+    prepare_id: str
+    base_version: int | None
+    kv_path: str
+    endpoint_fingerprint: str
+    fingerprint: str
+    fingerprint_key_version: str
+
+
+@runtime_checkable
+class TwoPhaseCredentialStore(CredentialStore, Protocol):
+    """
+    C-06's ``vault`` KV commit protocol: the secret is written outside the
+    PostgreSQL transaction, so ``store`` and ``replace`` are three steps, each
+    recoverable, driven by the caller:
+
+    1. :meth:`prepare` inside one transaction that it commits;
+    2. :meth:`write` with no transaction open;
+    3. :meth:`commit` inside a second transaction — only then has the write
+       succeeded. :meth:`abort` burns a version whose path held foreign
+       material, and the caller restarts at step 1 with the next number.
+    """
+
+    def prepare(
+        self, connection: Connection, credential: CredentialIdentity, secret: SecretStr
+    ) -> PreparedVersion:
+        """Lock the row, allocate ``next_version`` and insert it prepared."""
+
+    def write(self, prepared: PreparedVersion, secret: SecretStr) -> None:
+        """The create-only KV write; idempotent for the same ``prepare_id``."""
+
+    def commit(
+        self, connection: Connection, prepared: PreparedVersion
+    ) -> StoredVersion | None:
+        """Commit the material and move the pointer; ``None`` if overtaken."""
+
+    def abort(self, connection: Connection, prepared: PreparedVersion) -> None:
+        """Mark a still-prepared version aborted; its number stays burned."""
 
 
 __all__ = [
     "CredentialIdentity",
     "CredentialStore",
+    "ForeignMaterialError",
     "KeyGenerations",
+    "PreparedVersion",
     "ResolvedSecret",
     "StoredVersion",
+    "TwoPhaseCredentialStore",
+    "WriteInFlightError",
     "credential_unavailable",
     "released",
 ]
