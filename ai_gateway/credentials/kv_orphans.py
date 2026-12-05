@@ -53,7 +53,9 @@ class OrphanCleaner(Protocol):
 
 
 def _manual(key: Key, reason: str) -> str:
-    logger.warning(
+    # Logs the credential's id, a version number and a reason, never the
+    # secret; the rule matches the word "credential" in the event name.
+    logger.warning(  # nosemgrep
         "credential.vault_orphan_manual credential_id=%s version=%s reason=%s",
         key[0],
         key[1],

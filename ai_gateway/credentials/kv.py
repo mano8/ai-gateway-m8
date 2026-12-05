@@ -540,7 +540,9 @@ class VaultKvCredentialStore:
             row = self._locate(credential_id, version, execution=execution)
             plaintext = self._read_secret(row)
         except (sa.exc.SQLAlchemyError, KekError, LookupError, ValueError) as exc:
-            logger.warning(
+            # Logs the exception's type name and a flag, never key material;
+            # the rule matches the word "credential" in the event name.
+            logger.warning(  # nosemgrep
                 "credential.resolution_refused reason=%s execution=%s",
                 type(exc).__name__,
                 execution,
