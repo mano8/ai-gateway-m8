@@ -4,9 +4,9 @@
 #
 #    pip-compile --generate-hashes --no-emit-index-url --no-strip-extras --output-file=requirements_prod.lock requirements_prod.txt
 #
-ai-sdk-m8[jobcontext]==0.2.0 \
-    --hash=sha256:967f7431d46dbb1ea7f7ce6bae27125cf6765d0e529b81327c4096fdd4deec5b \
-    --hash=sha256:ad4222c0b687799b46eb8a18eaf8a679fb2f9a64199757f235d9a031acdb2dd7
+ai-sdk-m8[jobcontext]==0.3.0 \
+    --hash=sha256:45ae27a8b02da465332c2ad87a40d4177c669eb4b765a4c25248d8bbe89f1251 \
+    --hash=sha256:e2906ff58ca8e84a2386b61959475ec5028a92f4000db3192b7824bf5337773c
     # via -r requirements_base.txt
 alembic==1.20.0 \
     --hash=sha256:77eb101048d95f982c0353e9233404889dcd7a6fc244c107836c0e2fc9cf7d9d \
