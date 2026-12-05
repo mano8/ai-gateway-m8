@@ -3,7 +3,8 @@
 
 Operator commands (stop every gateway and scheduler process first)::
 
-    python -m ai_gateway.restore reconcile [--vault]
+    python -m ai_gateway.restore reconcile
+    python -m ai_gateway.restore reconcile --vault
     python -m ai_gateway.restore ratify --evidence <text>
     python -m ai_gateway.restore status
 
@@ -24,14 +25,26 @@ The state machine lives in the single ``ai_restore_state`` row:
    audited as a restore artifact, never alerted as ``spool_lock_missing``;
    files whose row is absent are removed under the lock discipline) and, on
    the database backends, the audited residual-risk entry for provider files
-   created under a version the restored database never saw. The ``vault`` KV
-   reconciliation (C-06, ``--vault``) is ``T24``'s, not served by this build.
+   created under a version the restored database never saw. On the ``vault``
+   KV backend the restore job instead scans the installation's namespace
+   (C-06, :mod:`ai_gateway.credentials.kv_reconcile`): ``next_version`` is
+   raised above every version a path holds, orphan paths go through the D-43
+   provider workflow, and the step completes only once a settled full scan
+   begun after ``vault_quiescent_after`` (detection +
+   ``AI_VAULT_QUIESCENCE_SECONDS``) succeeded — so a Vault write released
+   after the first scan is still reconciled.
 4. **Security report** — one audited summary of what the reset left for the
    owners and the superuser to re-confirm.
 5. **Ratification** (``ratify``) — only once 2–4 completed: execution
    resumes (providers and credentials stay off until re-confirmed one by
    one), the budget hold stays until its day ends, and the high-water is
    re-baselined to this database.
+
+``reconcile --vault`` is for a **Vault-side** restore (``ai_db`` intact): it
+runs one namespace reconciliation now — material loss, strays, destroyed
+material that came back, orphans — audited as an operator action; it enters
+no restore state. It exits ``0`` when the scan settled, ``1`` when it did not
+(rerun it), ``2`` on a ``database`` backend.
 
 The log-sink audit stream is evidence, never authority: ratification reads
 only the database.
@@ -40,11 +53,12 @@ only the database.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import sys
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Final
 
@@ -80,6 +94,7 @@ class RestorePolicy:
     hold_seconds: int
     spool_root: Path | None
     storage_backend: str
+    quiescence_seconds: int = 3600
 
     @classmethod
     def from_settings(cls, settings: object) -> RestorePolicy:
@@ -91,7 +106,15 @@ class RestorePolicy:
             hold_seconds=ttl + skew,
             spool_root=None if root is None else Path(str(root)),
             storage_backend=str(getattr(settings, "AI_CREDENTIAL_STORAGE_BACKEND")),
+            quiescence_seconds=int(
+                str(getattr(settings, "AI_VAULT_QUIESCENCE_SECONDS", 3600))
+            ),
         )
+
+    @property
+    def vault(self) -> bool:
+        """The ``vault`` KV backend: external reconciliation is the namespace scan."""
+        return self.storage_backend == "vault"
 
 
 def _state(connection: Connection, *, lock: bool = False) -> sa.RowMapping | None:
@@ -166,7 +189,11 @@ def enter(engine: Engine, policy: RestorePolicy, actor: Actor) -> dict[str, obje
                     sa.func.date_trunc("day", sa.func.timezone("UTC", sa.func.now()))
                     + timedelta(days=1),
                 ),
-                vault_quiescent_after=None,
+                vault_quiescent_after=(
+                    sa.func.now() + timedelta(seconds=policy.quiescence_seconds)
+                    if policy.vault
+                    else None
+                ),
                 external_scan_completed_at=None,
                 replay_safety_completed_at=None,
                 external_reconciliation_completed_at=None,
@@ -261,6 +288,8 @@ def _external(
             return {}
         state = _state(tx.connection)
         assert state is not None  # nosec B101 - in_restore() matched it
+        if policy.vault:
+            return _vault_reconciled(tx, state, summary)
         # Database backends: a version created after the backup point existed
         # nowhere else, so its provider files are beyond reach (D-43).
         tx.admin(
@@ -280,6 +309,75 @@ def _external(
             .where(restore_state.in_restore())
             .values(external_scan_completed_at=sa.func.now())
         )
+    return summary
+
+
+def _vault_reconciled(
+    tx: AuditedTransaction, state: sa.RowMapping, summary: dict[str, object]
+) -> dict[str, object]:
+    """Complete only after a settled scan begun past ``vault_quiescent_after``."""
+    quiescent, scanned = (
+        state["vault_quiescent_after"],
+        state["external_scan_completed_at"],
+    )
+    if quiescent is None or scanned is None or scanned < quiescent:
+        return {}
+    tx.admin(
+        _SCHEDULER,
+        "restore.vault_reconciled",
+        "installation",
+        None,
+        {
+            "vault_quiescent_after": quiescent.isoformat(),
+            "scan_started_at": scanned.isoformat(),
+            "storage_backend": "vault",
+        },
+    )
+    return {**summary, "vault_scan_started_at": scanned.isoformat()}
+
+
+def record_vault_scan(
+    engine: Engine,
+    started_at: datetime,
+    *,
+    fence: sa.ColumnElement[bool] | None = None,
+) -> bool:
+    """
+    Record a settled full namespace scan begun at ``started_at``.
+
+    It counts only if it began at or after ``vault_quiescent_after``; an earlier
+    scan leaves the external step open.
+    """
+    where = sa.and_(
+        restore_state.in_restore(),
+        _R.c.vault_quiescent_after.is_not(None),
+        _R.c.vault_quiescent_after <= started_at,
+    )
+    if fence is not None:
+        where = sa.and_(where, fence)
+    with engine.begin() as connection:
+        return (
+            connection.execute(
+                sa.update(_R)
+                .where(where)
+                .values(external_scan_completed_at=started_at)
+                .returning(_R.c.id)
+            ).first()
+            is not None
+        )
+
+
+def reconcile_vault(
+    engine: Engine, reconciler: object, actor: Actor
+) -> dict[str, object]:
+    """``reconcile --vault``: one namespace reconciliation now, audited."""
+    from ai_gateway.credentials.kv_reconcile import KvReconciler  # noqa: PLC0415
+
+    assert isinstance(reconciler, KvReconciler)  # nosec B101 - vault backend only
+    scan = asyncio.run(reconciler.reconcile())
+    summary = {**scan.summary(), "settled": scan.settled}
+    with audited_transaction(engine) as tx:
+        tx.admin(actor, "restore.vault_reconcile", "installation", None, summary)
     return summary
 
 
@@ -433,17 +531,21 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run one command; ``0`` on success, ``1`` when refused, ``2`` when unsupported."""
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
-    from ai_gateway.core.deps import db_engine, settings  # noqa: PLC0415
+    from ai_gateway.core.deps import db_engine, kv_reconciler, settings  # noqa: PLC0415
 
     policy = RestorePolicy.from_settings(settings)
     operator = Actor("operator")
     if args.command == "reconcile":
         if args.vault:
-            logger.error(
-                "restore-reconcile --vault: the vault KV backend is not served by "
-                "this build (T24); nothing to reconcile"
-            )
-            return 2
+            if kv_reconciler is None:
+                logger.error(
+                    "restore-reconcile --vault: this installation stores no "
+                    "credential in Vault KV; nothing to reconcile"
+                )
+                return 2
+            summary = reconcile_vault(db_engine, kv_reconciler, operator)
+            print(json.dumps(summary, default=str))
+            return 0 if summary["settled"] else 1
         print(json.dumps(enter(db_engine, policy, operator), default=str))
         return 0
     if args.command == "ratify":
@@ -463,6 +565,8 @@ __all__ = [
     "enter",
     "main",
     "ratify",
+    "reconcile_vault",
+    "record_vault_scan",
     "release_restore_artifacts",
     "status",
 ]

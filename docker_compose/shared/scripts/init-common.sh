@@ -119,5 +119,5 @@ if [[ -n "$leftover" ]]; then
     echo "$leftover" | sed 's/^/        /'
 fi
 
-echo "==> done. Back up ./secrets (it holds AI_DEPLOYMENT_ID and the KEK)."
+echo "==> done. Back up ./secrets (it holds AI_DEPLOYMENT_ID and the keys)."
 echo "    Start: docker compose up -d"

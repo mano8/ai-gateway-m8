@@ -19,6 +19,7 @@ components that use them; no key is ever an environment value.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
@@ -58,6 +59,9 @@ PLACEHOLDER: Final = "changethis"
 #: Grace the scheduler adds before settling a context row, a ``dispatching``
 #: row or a spool lease (D-24). Every clock-skew bound must stay within it.
 SWEEPER_GRACE_SECONDS: Final = 30
+
+#: A Vault mount or KV path prefix: plain segments, never ``..`` or a user string.
+_VAULT_PATH: Final = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
 
 #: Valid Vault auth methods and the file settings each needs.
 _VAULT_AUTH_FILES: Final = {
@@ -408,6 +412,14 @@ class Settings(ConsumerServiceSettings):
                     f"setting; remove {', '.join(given)}"
                 )
             self._require("AI_VAULT_KV_MOUNT", "AI_VAULT_KV_PATH_PREFIX")
+            for name in ("AI_VAULT_KV_MOUNT", "AI_VAULT_KV_PATH_PREFIX"):
+                if not _VAULT_PATH.fullmatch(str(getattr(self, name))):
+                    raise ValueError(
+                        f"{name} must be slash-separated segments of letters, "
+                        "digits, '-' and '_' (no leading or trailing slash)"
+                    )
+            if not self.is_scheduler:  # the scheduler never fingerprints (D-42)
+                self._require("AI_CREDENTIAL_FINGERPRINT_KEY_FILE")
             self._check_vault_access()
             return self
         self._check_database_backend()
@@ -479,7 +491,8 @@ class Settings(ConsumerServiceSettings):
     def _load_fingerprint_and_receipt_keys(self) -> None:
         if self.is_scheduler:
             return  # mounted on the web service only (D-42)
-        if self.AI_CREDENTIAL_FINGERPRINT_KEY_FILE:
+        # Required on the web service by the backend checks above.
+        if self.AI_CREDENTIAL_FINGERPRINT_KEY_FILE:  # pragma: no branch
             self._fingerprint_key = load_key_file(
                 self.AI_CREDENTIAL_FINGERPRINT_KEY_FILE,
                 what="the fingerprint key file",

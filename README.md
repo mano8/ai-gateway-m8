@@ -359,10 +359,22 @@ envelope in `ai_db`. Every version gets a fresh data key bound to the
 version's row context. With the `local` KEK the data key is wrapped by the KEK
 file. With `vault_transit`, the recommended hardened mode, it is wrapped by
 a Vault transit key, the version's context is sent as associated data, and
-the gateway holds no KEK at all. The `vault` KV backend (`T24`) is not served
-yet, and a deployment configured for it refuses to start. The web and
-scheduler run-modes also refuse to start while a stored version needs a KEK
-or fingerprint-key generation this replica does not hold, and they name it.
+the gateway holds no KEK at all. The web and scheduler run-modes refuse to
+start while a stored version needs a KEK or fingerprint-key generation this
+replica does not hold, and they name it.
+
+The `vault` backend (`AI_CREDENTIAL_STORAGE_BACKEND=vault`) keeps no envelope
+and no KEK: each credential version is its own Vault KV v2 path,
+`<AI_VAULT_KV_PATH_PREFIX>/<AI_DEPLOYMENT_ID>/<credential_id>/v<version>`,
+written once, and `ai_db` keeps only the path and the fingerprint. A create
+or a rotation runs in three steps (prepare, KV write, commit), and the
+scheduler's `credentials` job rolls back any write that never committed,
+reconciles the installation's namespace, marks material that vanished from
+Vault as lost, and deletes the path of each retired version once nothing
+needs it. The AppRole policy grants `create` and `read` on the gateway's
+prefix, `list` and `delete` on its metadata and `read` on the mount
+`config`, which must not set `delete_version_after`
+([`docker_compose/vault_prod_template/vault/policies/ai-gateway-kv.hcl`](docker_compose/vault_prod_template/vault/policies/ai-gateway-kv.hcl)).
 
 Rotate a key in the D-23 order:
 
@@ -445,8 +457,14 @@ database never knew, and writes the security report. `ratify` refuses until
 all three are done; it resumes execution and re-baselines the high-water.
 Providers and credentials stay off until re-enabled and re-confirmed one by
 one; budgeted admissions answer `quota_exceeded` until the hold's day ends.
-`reconcile --vault` (a Vault-side restore) exits `2`: the `vault` KV backend
-is not served by this build.
+On the `vault` KV backend the scheduler scans the installation's namespace
+instead: it raises `next_version` above every surviving path, reconciles
+orphan paths with their provider before destroying them, and completes the
+step only after a settled scan begun once `AI_VAULT_QUIESCENCE_SECONDS`
+passed. After a **Vault-side** restore (`ai_db` intact), stop the gateway and
+the scheduler and run `python -m ai_gateway.restore reconcile --vault` until
+it exits `0` (`1`: rerun; `2`: the deployment does not use the `vault`
+backend).
 
 ## Retention, reconciliation and audit pruning
 
@@ -490,7 +508,7 @@ Gateway-only compose stacks live under [`docker_compose/`](docker_compose/):
 | `postgres_m8` | `database`, local KEK | development |
 | `encrypted_db_m8` | `database`, local KEK; optional local Ollama | production, strict |
 | `vault_transit_m8` | `database`, `vault_transit` KEK (learning Vault) | production, strict |
-| `vault_kv_m8` | `vault` KV (learning Vault); not bootable until the KV store is served | production, strict |
+| `vault_kv_m8` | `vault` KV (learning Vault) | production, strict |
 | `vault_prod_template` | external production Vault | reference template |
 
 Each runnable stack builds the image from this repository and starts with

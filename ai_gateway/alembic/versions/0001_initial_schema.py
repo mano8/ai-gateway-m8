@@ -382,6 +382,11 @@ TRIGGER_SQL: list[str] = [
             OR (OLD.status = 'pending_delete' AND NEW.status = 'manual_cleanup_required')
             OR (OLD.status = 'manual_cleanup_required' AND NEW.status = 'pending_delete'
                 AND OLD.status_reason = 'absence_unproven')
+            -- (l) Vault material lost (D-43, amended 2026-12-02): every
+            -- referencing row parks at once, whatever its live status.
+            OR (OLD.status IN ('uploading', 'active')
+                AND NEW.status = 'manual_cleanup_required'
+                AND NEW.status_reason = 'material_lost')
         ) THEN
             RAISE EXCEPTION 'remote artifact transition outside the D-43 table' USING ERRCODE = 'check_violation';
         END IF;

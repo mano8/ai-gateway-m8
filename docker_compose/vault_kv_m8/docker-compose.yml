@@ -5,12 +5,11 @@
 # KV references, so there is no KEK: the "Hardened Vault" profile's
 # alternative backend. The gateway logs in with an AppRole over TLS.
 #
-# NOT BOOTABLE YET: the vault KV store is T24, which this build does not serve.
-# The settings accept this configuration, Vault, KV v2 and the AppRole come up,
-# and the store factory then refuses the backend: ai-migrate exits 1
-# ("AI_CREDENTIAL_STORAGE_BACKEND=vault is not served by this build"), so the
-# web and scheduler services never start. The stack ships now so the compose
-# policy test pins its shape and T24/T88 have their target.
+# Each credential version is one KV path, written once (cas=0); the AppRole
+# policy grants create and read on data, list and delete on metadata and read
+# on the mount config, never update, undelete or destroy (T24). The
+# scheduler's credentials job recovers interrupted writes and reconciles the
+# installation's namespace. Live check: tests/live/test_vault_kv_stack.py.
 #
 # The bundled Vault is LEARNING-ONLY (see vault_transit_m8); production uses
 # an external Vault: vault_prod_template.

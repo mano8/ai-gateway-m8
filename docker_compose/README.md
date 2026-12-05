@@ -12,8 +12,8 @@ with media is the media plan's stack.
 | [`postgres_m8`](postgres_m8/) | `database`, local KEK file | development (`ENVIRONMENT=local`) | boots; scheduler healthy |
 | [`encrypted_db_m8`](encrypted_db_m8/) | `database`, local KEK file | production, strict; optional local Ollama | boots; scheduler healthy |
 | [`vault_transit_m8`](vault_transit_m8/) | `database`, `vault_transit` KEK (learning Vault, TLS, AppRole) | production, strict | boots; scheduler healthy |
-| [`vault_kv_m8`](vault_kv_m8/) | `vault` (KV v2; learning Vault, TLS, AppRole) | production, strict | **not bootable yet**: the KV store is not served by this build, so `ai-migrate` refuses the backend |
-| [`vault_prod_template`](vault_prod_template/) | external production Vault (transit, or KV once served) | production, strict | reference template, not runnable as-is |
+| [`vault_kv_m8`](vault_kv_m8/) | `vault` (KV v2; learning Vault, TLS, AppRole) | production, strict | boots; scheduler healthy; live check `tests/live/test_vault_kv_stack.py` |
+| [`vault_prod_template`](vault_prod_template/) | external production Vault (transit or KV) | production, strict | reference template, not runnable as-is |
 
 `encrypted_db_m8` and `vault_transit_m8` are the targets for the gateway's
 live security suite. Every stack is a gateway-only target.

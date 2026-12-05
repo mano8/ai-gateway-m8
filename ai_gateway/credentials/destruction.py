@@ -23,8 +23,10 @@ credential's, provider's or profile's state, and each destruction writes an
 ``ai_credential_audit`` row (``credential.material_destroyed``, actor
 ``system``/``scheduler``), mirrored to the log sink once it commits.
 
-The ``vault`` KV backend's ``metadata`` delete (confirmed by a read that
-finds no path) is ``T24``'s, which this build does not serve.
+On the ``vault`` KV backend the row's ``kv_path`` stays as the tombstone's
+locator, and :class:`~ai_gateway.credentials.kv_reconcile.KvReconciler`
+issues the path's ``metadata`` delete once this commits, confirmed by a read
+that finds no path (``T24``).
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ DESTROY_BATCH: Final = 100
 def destroyable() -> sa.ColumnElement[bool]:
     """The positive predicate: ``True`` only for a version nothing still needs."""
     return sa.and_(
-        _V.c.ciphertext.is_not(None),
+        sa.or_(_V.c.ciphertext.is_not(None), _V.c.kv_path.is_not(None)),
         _V.c.material_committed_at.is_not(None),
         _V.c.material_destroyed_at.is_(None),
         _V.c.material_lost_at.is_(None),

@@ -9,7 +9,8 @@ any number of replicas.
 Before its first pass it runs the web run-mode's start-up checks
 (:mod:`ai_gateway.prestart`): a local spool whose locks exclude, the schema
 revision equal to the packaged head, this installation, and every KEK
-generation a stored version needs. It runs as ``AI_RUN_MODE=scheduler``, so
+generation a stored version needs (on the ``vault`` KV backend: a mount that
+deletes no version by age). It runs as ``AI_RUN_MODE=scheduler``, so
 it neither requires nor reads the fingerprint key or the OCR receipt seed,
 which are mounted on the web service only. It never migrates.
 
@@ -56,6 +57,7 @@ def build_scheduler(heartbeat: Path = HEARTBEAT_FILE) -> Scheduler:
         restore=RestorePolicy.from_settings(settings),
         retention_days=settings.AI_EXECUTION_RETENTION_DAYS,
         spool_root=settings.AI_OCR_SPOOL_DIR,
+        kv=deps.kv_reconciler,
     )
     keeper = LeaseKeeper(deps.db_engine, f"{socket.gethostname()}:{os.getpid()}")
     return Scheduler(deps.db_engine, keeper, build_jobs(context), heartbeat=heartbeat)
