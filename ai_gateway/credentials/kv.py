@@ -125,6 +125,40 @@ def endpoint_fingerprint(provider: RowMapping | dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def _locked_for_write(connection: Connection, credential_id: UUID) -> RowMapping:
+    """The credential row, locked; refused while one of its versions is prepared."""
+    row = (
+        connection.execute(
+            sa.select(_C).where(_C.c.id == credential_id).with_for_update()
+        )
+        .mappings()
+        .one()
+    )
+    in_flight = connection.execute(
+        sa.select(_V.c.version).where(_V.c.credential_id == row["id"], _prepared())
+    ).first()
+    if in_flight is not None:
+        raise WriteInFlightError("a write of this credential is still prepared")
+    return row
+
+
+def _provider_endpoint(connection: Connection, provider_id: UUID) -> str:
+    """The :func:`endpoint_fingerprint` of the credential's provider row."""
+    provider = (
+        connection.execute(
+            sa.select(
+                _P.c.base_url,
+                _P.c.provider_type,
+                _P.c.auth_type,
+                _P.c.auth_header_name,
+            ).where(_P.c.id == provider_id)
+        )
+        .mappings()
+        .one()
+    )
+    return endpoint_fingerprint(provider)
+
+
 def _text(value: object) -> str | None:
     return None if value is None else str(value)
 
@@ -245,32 +279,7 @@ class VaultKvCredentialStore:
         prepared: no material committed, a fresh 128-bit ``prepare_id`` and
         ``base_version`` = the current pointer. The caller commits.
         """
-        row = (
-            connection.execute(
-                sa.select(_C)
-                .where(_C.c.id == credential.credential_id)
-                .with_for_update()
-            )
-            .mappings()
-            .one()
-        )
-        in_flight = connection.execute(
-            sa.select(_V.c.version).where(_V.c.credential_id == row["id"], _prepared())
-        ).first()
-        if in_flight is not None:
-            raise WriteInFlightError("a write of this credential is still prepared")
-        provider = (
-            connection.execute(
-                sa.select(
-                    _P.c.base_url,
-                    _P.c.provider_type,
-                    _P.c.auth_type,
-                    _P.c.auth_header_name,
-                ).where(_P.c.id == row["provider_id"])
-            )
-            .mappings()
-            .one()
-        )
+        row = _locked_for_write(connection, credential.credential_id)
         identity = identity_of(row)
         version = int(row["next_version"])
         connection.execute(
@@ -283,7 +292,7 @@ class VaultKvCredentialStore:
             prepare_id=secrets.token_hex(16),
             base_version=row["current_version"],
             kv_path=self.path(identity.credential_id, version),
-            endpoint_fingerprint=endpoint_fingerprint(provider),
+            endpoint_fingerprint=_provider_endpoint(connection, row["provider_id"]),
             fingerprint=fingerprint,
             fingerprint_key_version=self._fp.active_version,
         )
@@ -339,7 +348,9 @@ class VaultKvCredentialStore:
             if self._own(found, prepared):
                 return
             raise ForeignMaterialError("the version's path holds foreign material")
-        logger.warning(
+        # Logs the credential's id and version number, never the secret; the
+        # rule matches the word "credential" in the event name.
+        logger.warning(  # nosemgrep
             "credential.kv_write_failed credential_id=%s version=%s",
             prepared.credential.credential_id,
             prepared.version,

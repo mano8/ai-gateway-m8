@@ -26,7 +26,8 @@ changed (actor ``system``/``scheduler``):
     listing-scope rule permits a listing under that key, are this
     installation's untracked provider files deleted with the orphan's own
     secret — then the path is destroyed. Otherwise it is reported for manual
-    reconciliation (``ai_vault_orphan_paths{state="manual"}``) and never used;
+    reconciliation (``ai_vault_orphan_paths{state="manual"}``) and never used
+    (:mod:`ai_gateway.credentials.kv_orphans`);
   - a path holding a version at or above its credential's ``next_version`` →
     ``next_version`` is raised above it, so no number a path holds is reused;
   - a **committed, undestroyed version whose path is gone** (committed before
@@ -53,7 +54,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Final, Protocol
+from typing import Any, Final
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -65,24 +66,18 @@ from ai_gateway.controllers.bindings import sync_credential_status
 from ai_gateway.core.metrics import CREDENTIAL_MATERIAL_LOST, VAULT_ORPHAN_PATHS
 from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
 from ai_gateway.db_models.credentials import ai_credential
-from ai_gateway.db_models.registry import ai_provider
 
 # Only this package may import the version table (TID251, ``ruff.toml`` here).
 from ai_gateway.db_models.credential_version import ai_credential_version  # noqa: TID251
 
 from .destruction import destroy_retired
 from .kek import KekError
-from .kv import VaultKvCredentialStore, endpoint_fingerprint
-from .store import ResolvedSecret, released
+from .kv import VaultKvCredentialStore
+from .kv_orphans import OrphanCleaner, OrphanWorkflow
 
 logger = logging.getLogger(__name__)
 
-_C, _V, _A, _P = (
-    ai_credential,
-    ai_credential_version,
-    ai_provider_remote_artifact,
-    ai_provider,
-)
+_C, _V, _A = ai_credential, ai_credential_version, ai_provider_remote_artifact
 _S = RemoteArtifactStatus
 
 _SCHEDULER: Final = Actor("system", "scheduler")
@@ -106,20 +101,6 @@ _REPROVISION_FROM: Final = frozenset(
 RECOVERY_BATCH: Final = 100
 
 Key = tuple[UUID, int]
-
-
-class OrphanCleaner(Protocol):
-    """:class:`~ai_gateway.execution.artifact_scheduler.ArtifactScheduler`'s orphan side."""
-
-    def orphan_listing_permitted(
-        self, scope_type: str, incident_listing_consent: bool | None
-    ) -> bool:
-        """D-43's listing-scope rule for the orphan's own key."""
-
-    async def clean_orphan(
-        self, provider: RowMapping, secret: ResolvedSecret
-    ) -> bool | None:
-        """``True`` cleaned, ``False`` retry, ``None`` the provider keeps no files."""
 
 
 @dataclass
@@ -155,6 +136,96 @@ def _scope(row: RowMapping | dict[str, Any]) -> dict[str, object]:
     }
 
 
+def _fenced(c: sa.Connection, fence: sa.ColumnElement[bool] | None) -> bool:
+    """Whether the lease still holds (no fence: an operator's pass)."""
+    return fence is None or bool(c.execute(sa.select(fence)).scalar())
+
+
+def _locked(c: sa.Connection, credential_id: UUID) -> RowMapping:
+    return (
+        c.execute(sa.select(_C).where(_C.c.id == credential_id).with_for_update())
+        .mappings()
+        .one()
+    )
+
+
+def _status(c: sa.Connection, credential: RowMapping, after: str) -> dict[str, object]:
+    """Move ``credential`` to ``after``; the audit's ``status`` change."""
+    values: dict[str, object] = {"status": after, "updated_at": sa.func.now()}
+    if after == CredentialStatus.DELETED.value:
+        values["deleted_at"] = sa.func.now()
+    c.execute(sa.update(_C).where(_C.c.id == credential["id"]).values(**values))
+    return {"status": {"before": credential["status"], "after": after}}
+
+
+def _close_unprovisioned(c: sa.Connection, credential: RowMapping) -> dict[str, object]:
+    """A ``provisioning`` credential left with no committed version is ``deleted``."""
+    if credential["status"] != CredentialStatus.PROVISIONING.value:
+        return {}
+    committed = c.execute(
+        sa.select(_V.c.version).where(
+            _V.c.credential_id == credential["id"],
+            _V.c.material_committed_at.is_not(None),
+        )
+    ).first()
+    if committed is not None:
+        return {}
+    return _status(c, credential, CredentialStatus.DELETED.value)
+
+
+def _park(c: sa.Connection, credential_id: UUID, version: int) -> list[UUID]:
+    """D-43 (l): every artifact row of a lost version, ``manual_cleanup_required``."""
+    parked = c.execute(
+        sa.update(_A)
+        .where(
+            _A.c.credential_id == credential_id,
+            _A.c.credential_version == version,
+            sa.or_(
+                _A.c.status != _S.MANUAL_CLEANUP_REQUIRED.value,
+                _A.c.status_reason.is_distinct_from(_MATERIAL_LOST),
+            ),
+        )
+        .values(
+            status=_S.MANUAL_CLEANUP_REQUIRED.value,
+            status_reason=_MATERIAL_LOST,
+            next_attempt_at=sa.func.now(),
+        )
+        .returning(_A.c.id)
+    ).all()
+    return [artifact_id for (artifact_id,) in parked]
+
+
+def _reprovision(
+    c: sa.Connection, credential: RowMapping, version: int
+) -> dict[str, object]:
+    """A lost current version makes a usable credential ``reprovision_required``."""
+    if (
+        credential["current_version"] != version
+        or credential["status"] not in _REPROVISION_FROM
+    ):
+        return {}
+    change = _status(c, credential, CredentialStatus.REPROVISION_REQUIRED.value)
+    return {**change, "bindings_changed": sync_credential_status(c, credential["id"])}
+
+
+def _report_lost(credential_id: UUID, version: int, parked: list[UUID]) -> None:
+    CREDENTIAL_MATERIAL_LOST.inc()
+    # Logs the credential's id, a version number and a count, never the
+    # secret; the rule matches the word "credential" in the event name.
+    logger.warning(  # nosemgrep
+        "credential_material_lost credential_id=%s version=%s artifacts_parked=%s",
+        credential_id,
+        version,
+        len(parked),
+    )
+    for artifact_id in parked:
+        logger.warning(
+            "remote_artifact.manual_cleanup_required artifact_id=%s reason=%s",
+            artifact_id,
+            _MATERIAL_LOST,
+        )
+
+
 class KvReconciler:
     """Prepare recovery, reconciliation and destruction for one installation."""
 
@@ -169,7 +240,7 @@ class KvReconciler:
         self._engine = engine
         self._store = store
         self._grace = timedelta(seconds=grace_seconds)
-        self._cleaner = cleaner
+        self._orphans = OrphanWorkflow(engine, store, cleaner)
 
     # --- fencing ------------------------------------------------------------------
 
@@ -211,61 +282,24 @@ class KvReconciler:
     ) -> bool:
         with audited_transaction(self._engine) as tx:
             c = tx.connection
-            if fence is not None and not c.execute(sa.select(fence)).scalar():
+            if not _fenced(c, fence):
                 return False
-            credential = (
-                c.execute(
-                    sa.select(_C).where(_C.c.id == credential_id).with_for_update()
-                )
-                .mappings()
-                .one()
-            )
+            credential = _locked(c, credential_id)
+            this = sa.and_(_V.c.credential_id == credential_id, _V.c.version == version)
             row = (
-                c.execute(
-                    sa.select(_V.c.kv_path)
-                    .where(
-                        _V.c.credential_id == credential_id,
-                        _V.c.version == version,
-                        stale,
-                    )
-                    .with_for_update()
-                )
+                c.execute(sa.select(_V.c.kv_path).where(this, stale).with_for_update())
                 .mappings()
                 .first()
             )
             if row is None:  # committed or aborted meanwhile
                 return False
             path_deleted = self._store.purge(row["kv_path"])
-            c.execute(
-                sa.update(_V)
-                .where(_V.c.credential_id == credential_id, _V.c.version == version)
-                .values(aborted_at=sa.func.now())
-            )
+            c.execute(sa.update(_V).where(this).values(aborted_at=sa.func.now()))
             metadata: dict[str, object] = {
                 "version": version,
                 "path_deleted": path_deleted,
+                **_close_unprovisioned(c, credential),
             }
-            if credential["status"] == CredentialStatus.PROVISIONING.value:
-                committed = c.execute(
-                    sa.select(_V.c.version).where(
-                        _V.c.credential_id == credential_id,
-                        _V.c.material_committed_at.is_not(None),
-                    )
-                ).first()
-                if committed is None:
-                    c.execute(
-                        sa.update(_C)
-                        .where(_C.c.id == credential_id)
-                        .values(
-                            status=CredentialStatus.DELETED.value,
-                            deleted_at=sa.func.now(),
-                            updated_at=sa.func.now(),
-                        )
-                    )
-                    metadata["status"] = {
-                        "before": credential["status"],
-                        "after": CredentialStatus.DELETED.value,
-                    }
             tx.credential(
                 _SCHEDULER,
                 "credential.prepare_rolled_back",
@@ -328,8 +362,30 @@ class KvReconciler:
         result.counts["next_version_raised"] = self._raise(
             listing.found, credentials, fence
         )
+        orphans = self._classify(listing.found, versions, started, fence, result)
+        result.counts["material_lost"] = self._material_loss(
+            listing.found, started, fence
+        )
+        for key in orphans:
+            outcome = await self._orphans.settle(
+                key, credentials.get(key[0]), lambda: self._live(fence)
+            )
+            result.counts[f"orphan_{outcome}"] += 1
+        VAULT_ORPHAN_PATHS.labels(state="manual").set(result.counts["orphan_manual"])
+        VAULT_ORPHAN_PATHS.labels(state="pending").set(result.counts["orphan_pending"])
+        return result
+
+    def _classify(
+        self,
+        found: dict[Key, str],
+        versions: dict[Key, RowMapping],
+        started: datetime,
+        fence: sa.ColumnElement[bool] | None,
+        result: ScanResult,
+    ) -> list[Key]:
+        """Delete destroyed and stray material; the orphans, in path order."""
         orphans: list[Key] = []
-        for key, path in sorted(listing.found.items()):
+        for key, path in sorted(found.items()):
             row = versions.get(key)
             if row is None:
                 orphans.append(key)
@@ -338,15 +394,7 @@ class KvReconciler:
                     result.counts["destroyed_path_deleted"] += 1
             elif row["aborted_at"] is not None:
                 self._aborted(key, path, row, started, fence, result, orphans)
-        result.counts["material_lost"] = self._material_loss(
-            listing.found, started, fence
-        )
-        for key in orphans:
-            outcome = await self._orphan(key, credentials.get(key[0]), fence)
-            result.counts[f"orphan_{outcome}"] += 1
-        VAULT_ORPHAN_PATHS.labels(state="manual").set(result.counts["orphan_manual"])
-        VAULT_ORPHAN_PATHS.labels(state="pending").set(result.counts["orphan_pending"])
-        return result
+        return orphans
 
     def _rows(
         self, ids: set[UUID]
@@ -480,15 +528,9 @@ class KvReconciler:
     ) -> bool:
         with audited_transaction(self._engine) as tx:
             c = tx.connection
-            if fence is not None and not c.execute(sa.select(fence)).scalar():
+            if not _fenced(c, fence):
                 return False
-            credential = (
-                c.execute(
-                    sa.select(_C).where(_C.c.id == credential_id).with_for_update()
-                )
-                .mappings()
-                .one()
-            )
+            credential = _locked(c, credential_id)
             marked = c.execute(
                 sa.update(_V)
                 .where(
@@ -499,44 +541,12 @@ class KvReconciler:
             ).first()
             if marked is None:
                 return False
-            parked = c.execute(
-                sa.update(_A)
-                .where(
-                    _A.c.credential_id == credential_id,
-                    _A.c.credential_version == version,
-                    sa.or_(
-                        _A.c.status != _S.MANUAL_CLEANUP_REQUIRED.value,
-                        _A.c.status_reason.is_distinct_from(_MATERIAL_LOST),
-                    ),
-                )
-                .values(
-                    status=_S.MANUAL_CLEANUP_REQUIRED.value,
-                    status_reason=_MATERIAL_LOST,
-                    next_attempt_at=sa.func.now(),
-                )
-                .returning(_A.c.id)
-            ).all()
+            parked = _park(c, credential_id, version)
             metadata: dict[str, object] = {
                 "version": version,
                 "artifacts_parked": len(parked),
+                **_reprovision(c, credential, version),
             }
-            if (
-                credential["current_version"] == version
-                and credential["status"] in _REPROVISION_FROM
-            ):
-                c.execute(
-                    sa.update(_C)
-                    .where(_C.c.id == credential_id)
-                    .values(
-                        status=CredentialStatus.REPROVISION_REQUIRED.value,
-                        updated_at=sa.func.now(),
-                    )
-                )
-                metadata["status"] = {
-                    "before": credential["status"],
-                    "after": CredentialStatus.REPROVISION_REQUIRED.value,
-                }
-                metadata["bindings_changed"] = sync_credential_status(c, credential_id)
             tx.credential(
                 _SCHEDULER,
                 "credential.material_lost",
@@ -544,101 +554,8 @@ class KvReconciler:
                 _scope(credential),
                 metadata,
             )
-        CREDENTIAL_MATERIAL_LOST.inc()
-        logger.warning(
-            "credential_material_lost credential_id=%s version=%s artifacts_parked=%s",
-            credential_id,
-            version,
-            len(parked),
-        )
-        for (artifact_id,) in parked:
-            logger.warning(
-                "remote_artifact.manual_cleanup_required artifact_id=%s reason=%s",
-                artifact_id,
-                _MATERIAL_LOST,
-            )
+        _report_lost(credential_id, version, parked)
         return True
-
-    # --- the orphan-provider workflow (D-43) -------------------------------------------
-
-    def _manual(self, key: Key, reason: str) -> str:
-        logger.warning(
-            "credential.vault_orphan_manual credential_id=%s version=%s reason=%s",
-            key[0],
-            key[1],
-            reason,
-        )
-        return "manual"
-
-    async def _orphan(
-        self,
-        key: Key,
-        credential: RowMapping | None,
-        fence: sa.ColumnElement[bool] | None,
-    ) -> str:
-        """``cleaned``, ``pending`` (retry next pass) or ``manual``."""
-        path = self._store.path(*key)
-        try:
-            payload = self._store.kv.read(path)
-        except KekError:
-            return "pending"
-        if payload is None:
-            return "gone"
-        if (
-            payload.get("deployment_id") != self._store.deployment_id
-            or payload.get("credential_id") != str(key[0])
-            or payload.get("version") != key[1]
-            or not isinstance(payload.get("secret"), str)
-        ):
-            return self._manual(key, "identity_mismatch")
-        provider = self._provider(payload)
-        if provider is None:
-            return self._manual(key, "provider_unknown")
-        if self._cleaner is None:
-            return "pending"
-        consent = None if credential is None else credential["incident_listing_consent"]
-        if not self._cleaner.orphan_listing_permitted(
-            str(payload.get("scope_type")), consent
-        ):
-            return self._manual(key, "listing_not_permitted")
-        secret = ResolvedSecret(str(payload["secret"]).encode("utf-8"))
-        with released(secret):
-            outcome = await self._cleaner.clean_orphan(provider, secret)
-        if outcome is False or not self._live(fence):
-            return "pending"
-        if not self._store.purge(path):
-            return "pending"
-        with audited_transaction(self._engine) as tx:
-            tx.admin(
-                _SCHEDULER,
-                "credential.vault_orphan_reconciled",
-                "credential",
-                key[0],
-                {
-                    "version": key[1],
-                    "provider_id": str(provider["id"]),
-                    "provider_files_cleaned": outcome is True,
-                },
-            )
-        return "cleaned"
-
-    def _provider(self, payload: dict[str, Any]) -> RowMapping | None:
-        """The restored database's provider, only if its endpoint is the same."""
-        try:
-            provider_id = UUID(str(payload.get("provider_id")))
-        except ValueError:
-            return None
-        with self._engine.connect() as connection:
-            provider = (
-                connection.execute(sa.select(_P).where(_P.c.id == provider_id))
-                .mappings()
-                .first()
-            )
-        if provider is None:
-            return None
-        if endpoint_fingerprint(provider) != payload.get("endpoint_fingerprint"):
-            return None
-        return provider
 
     # --- destruction ------------------------------------------------------------------
 
