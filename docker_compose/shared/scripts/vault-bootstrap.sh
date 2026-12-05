@@ -65,13 +65,18 @@ EOF
     kv)
         vault secrets list -format=json | grep -q "\"${AI_VAULT_KV_MOUNT}/\"" \
             || vault secrets enable -path="${AI_VAULT_KV_MOUNT}" kv-v2
-        # The gateway's own prefix only (KV v2 data and metadata paths).
+        # The gateway's own prefix only (KV v2 data and metadata paths): each
+        # version path is written once ("create", no "update"), listed and
+        # destroyed through its metadata; the mount config is read at boot.
         cat > "${POLICY}" <<EOF
 path "${AI_VAULT_KV_MOUNT}/data/${AI_VAULT_KV_PATH_PREFIX}/*" {
-  capabilities = ["create", "read", "update"]
+  capabilities = ["create", "read"]
 }
 path "${AI_VAULT_KV_MOUNT}/metadata/${AI_VAULT_KV_PATH_PREFIX}/*" {
   capabilities = ["read", "list", "delete"]
+}
+path "${AI_VAULT_KV_MOUNT}/config" {
+  capabilities = ["read"]
 }
 EOF
         ;;
