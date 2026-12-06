@@ -20,63 +20,88 @@ from typing import Final
 
 from prometheus_client import Counter, Gauge, Histogram
 
+from fastapi_m8 import REGISTRY
+
 from ai_gateway.providers.breaker import BreakerState
 
 REQUESTS: Final = Counter(
     "ai_requests",
     "Execution requests by capability, provider type and outcome",
     ["capability", "provider_type", "status"],
+    registry=REGISTRY,
 )
 REQUEST_SECONDS: Final = Histogram(
     "ai_request_duration_seconds",
     "Execution request duration",
     ["capability", "provider_type"],
+    registry=REGISTRY,
 )
 PROVIDER_ERRORS: Final = Counter(
     "ai_provider_errors",
     "Provider failures by closed reason",
     ["provider_type", "reason"],
+    registry=REGISTRY,
 )
-OCR_PAGES: Final = Counter("ai_ocr_pages", "Pages the provider reported processing")
-EMBEDDING_INPUTS: Final = Counter("ai_embedding_inputs", "Inputs embedded")
+OCR_PAGES: Final = Counter(
+    "ai_ocr_pages", "Pages the provider reported processing", registry=REGISTRY
+)
+EMBEDDING_INPUTS: Final = Counter(
+    "ai_embedding_inputs", "Inputs embedded", registry=REGISTRY
+)
 TOKENS: Final = Counter(
-    "ai_tokens", "Provider-reported tokens (recorded, not bounded)", ["direction"]
+    "ai_tokens",
+    "Provider-reported tokens (recorded, not bounded)",
+    ["direction"],
+    registry=REGISTRY,
 )
 CREDENTIAL_RESOLUTION: Final = Counter(
     "ai_credential_resolution",
     "Credential material fetches for an execution",
     ["backend", "status"],
+    registry=REGISTRY,
 )
 QUOTA_REJECTIONS: Final = Counter(
-    "ai_quota_rejections", "Daily-budget refusals", ["scope_type"]
+    "ai_quota_rejections", "Daily-budget refusals", ["scope_type"], registry=REGISTRY
 )
 BREAKER_STATE: Final = Gauge(
     "ai_breaker_state",
     "Last observed breaker state (0 closed, 1 half-open, 2 open)",
     ["provider_type"],
+    registry=REGISTRY,
 )
 CREDENTIAL_THROTTLED: Final = Counter(
-    "ai_credential_throttled", "Provider 429s that set a cooldown", ["provider_type"]
+    "ai_credential_throttled",
+    "Provider 429s that set a cooldown",
+    ["provider_type"],
+    registry=REGISTRY,
 )
 AUDIT_TABLE_BYTES: Final = Gauge(
-    "ai_audit_table_bytes", "Total relation size of an audit table", ["table"]
+    "ai_audit_table_bytes",
+    "Total relation size of an audit table",
+    ["table"],
+    registry=REGISTRY,
 )
 SCHEDULER_LEASE_EPOCH: Final = Gauge(
-    "ai_scheduler_lease_epoch", "Epoch of the scheduler lease this process saw"
+    "ai_scheduler_lease_epoch",
+    "Epoch of the scheduler lease this process saw",
+    registry=REGISTRY,
 )
 CREDENTIAL_MATERIAL_LOST: Final = Counter(
     "ai_credential_material_lost",
     "Committed credential versions whose Vault KV path vanished (alert)",
+    registry=REGISTRY,
 )
 VAULT_ORPHAN_PATHS: Final = Gauge(
     "ai_vault_orphan_paths",
     "Orphan Vault KV paths awaiting provider reconciliation, by closed state",
     ["state"],
+    registry=REGISTRY,
 )
 
 SERVICE_CLIENTS_ROTATING: Final = Gauge(
     "ai_service_clients_rotating",
     "Service clients holding two secret digests (a rotation in progress, T34c)",
+    registry=REGISTRY,
 )
 
 _BREAKER_LEVEL: Final = {

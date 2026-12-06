@@ -46,6 +46,8 @@ from ai_sdk_m8.schemas.management import (
     RemoteArtifactStatus,
 )
 from prometheus_client import Gauge
+
+from fastapi_m8 import REGISTRY
 from sqlalchemy import Engine, RowMapping
 
 from ai_gateway.controllers.audit import Actor, audited_transaction
@@ -85,7 +87,10 @@ RELIST: Final = timedelta(seconds=BACKOFF_BASE_SECONDS)
 
 #: ``ai_remote_artifacts{status}`` (C-13); an alert watches the manual status.
 REMOTE_ARTIFACTS = Gauge(
-    "ai_remote_artifacts", "Provider-side temporary files by status", ["status"]
+    "ai_remote_artifacts",
+    "Provider-side temporary files by status",
+    ["status"],
+    registry=REGISTRY,
 )
 
 
