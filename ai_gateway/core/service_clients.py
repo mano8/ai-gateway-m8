@@ -11,7 +11,10 @@ The service-client registry (``AI_SERVICE_CLIENTS``, D-06, R-07).
                        "job_context_public_keys": {"<kid>": "<base64url>"}}}
 
 Secrets are stored only as the salted digest ``ConsumerCredential`` produces,
-never in plaintext. Scopes are a closed, capability-precise set and deny by
+never in plaintext. During a rotation a client's ``secret`` is a list of two
+encodings, the old and the new, and either authenticates
+(``MAX_DIGESTS_PER_CLIENT``, T34c); a third, an empty list or a repeated
+digest is refused at boot. Scopes are a closed, capability-precise set and deny by
 default. An issuing client lists the public keys of its job-context signer;
 each ``kid`` must be the one its key derives, and no key may be registered
 under two clients.
@@ -30,7 +33,11 @@ from ai_sdk_m8.signed import decode_public_key, derive_kid
 from ai_sdk_m8.signed import SignedObjectError
 from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 
-from fastapi_m8 import ConsumerCredential, ConsumerCredentialRegistry
+from fastapi_m8 import (
+    MAX_DIGESTS_PER_CLIENT,
+    ConsumerCredential,
+    ConsumerCredentialRegistry,
+)
 
 #: Scope that lets a client sign job contexts.
 JOB_CONTEXT_ISSUE: Final = "job-context:issue"
@@ -60,7 +67,7 @@ class ServiceClientConfigError(ValueError):
 class _Entry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    secret: StrictStr
+    secret: StrictStr | list[StrictStr]
     scopes: list[StrictStr]
     job_context_public_keys: dict[StrictStr, StrictStr] = {}
 
@@ -85,6 +92,11 @@ class ServiceClients:
         """Whether a registered client holds ``scope``."""
         return scope in self.scopes.get(client_id, frozenset())
 
+    @property
+    def rotating_client_ids(self) -> frozenset[str]:
+        """The clients holding two secret digests (a rotation in progress)."""
+        return self.registry.overlapping_client_ids
+
 
 def _parse_entry(
     client_id: str, raw: object
@@ -98,21 +110,35 @@ def _parse_entry(
             f"client {client_id!r} must be an object with secret, scopes and "
             "optional job_context_public_keys"
         ) from None
-    if not entry.secret.startswith("sha256$"):
-        raise ServiceClientConfigError(
-            f"client {client_id!r}: the secret must be stored as its "
-            "'sha256$<salt>$<digest>' encoding, never in plaintext"
-        )
+    encoded = _encoded_secrets(client_id, entry.secret)
     scopes = _scopes(client_id, entry.scopes)
     try:
-        credential = ConsumerCredential.from_encoded(client_id, entry.secret, scopes)
+        credential = ConsumerCredential.from_encoded(client_id, encoded, scopes)
     except ValueError:
         raise ServiceClientConfigError(
-            f"client {client_id!r}: the secret encoding is malformed"
+            f"client {client_id!r}: the secret encoding is malformed or repeats "
+            "a digest"
         ) from None
     keys = _public_keys(client_id, entry.job_context_public_keys)
     _check_issuer(client_id, scopes, keys)
     return credential, keys
+
+
+def _encoded_secrets(client_id: str, secret: str | list[str]) -> list[str]:
+    """One encoding, or the two a rotation overlap holds; never plaintext."""
+    encoded = [secret] if isinstance(secret, str) else secret
+    if not 1 <= len(encoded) <= MAX_DIGESTS_PER_CLIENT:
+        raise ServiceClientConfigError(
+            f"client {client_id!r}: the secret is one encoding or a list of "
+            f"at most {MAX_DIGESTS_PER_CLIENT} during a rotation, not "
+            f"{len(encoded)}"
+        )
+    if not all(value.startswith("sha256$") for value in encoded):
+        raise ServiceClientConfigError(
+            f"client {client_id!r}: the secret must be stored as its "
+            "'sha256$<salt>$<digest>' encoding, never in plaintext"
+        )
+    return encoded
 
 
 def _scopes(client_id: str, listed: list[str]) -> frozenset[str]:

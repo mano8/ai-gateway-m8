@@ -8,6 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Service-client secret overlap** (`T34c`): an `AI_SERVICE_CLIENTS`
+  client's `secret` is one `sha256$<salt>$<digest>` encoding, or, during a
+  rotation, a list of two (the old and the new); either secret
+  authenticates. Boot refuses more than two, an empty list, a repeated
+  digest and a plaintext entry. A start-up report logs the clients holding
+  two digests and sets `ai_service_clients_rotating`, a count with no label
+  (S-11). `SECURITY.md` *Key rotation: service-client secrets* is now the
+  overlap runbook, with no `401` window; a secret that may have leaked is
+  still replaced outright. `.env.example` and the stack templates document
+  the list form.
+
 - **KEK-loss recovery** (`T34b`): `python -m ai_gateway.credentials
   material-lost (--kek-generation <v> | --transit-version <n>) --confirm
   <AI_DEPLOYMENT_ID> [--dry-run]`, run from `ai-migrate`'s environment with
@@ -22,6 +33,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The command prints counts only and is idempotent. No schema change.
 
 ### Changed
+
+- `fastapi-m8` floor `>=4.6.2` → `>=4.7.0`; the lock moves narrowly to
+  `fastapi-m8` 4.7.0 and `auth-sdk-m8` 3.3.0, the releases that hold two
+  digests per client id (`MAX_DIGESTS_PER_CLIENT`). No env key added or
+  removed. The four compose stacks pin `tepochtli/fa-auth-m8:2.3.0`
+  (published and read back 2026-12-06), and their `auth.env.example`
+  documents the issuer's own two-secret rotation of `PRIVATE_API_CONSUMERS`.
 
 - Versions whose material is lost are ignored by the start-up coverage
   check, `generations` and `rewrap`, so the replicas start once the loss is
