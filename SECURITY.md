@@ -686,8 +686,18 @@ client is never read. A plaintext secret, an unknown scope, an issuing
 client without public keys, a `kid` its key does not derive, and one public
 key under two clients each refuse boot.
 
+During a secret rotation a client holds at most two digests, the old and the
+new, and either authenticates (`T34c`, *Key rotation: service-client
+secrets*). A third digest, an empty list, a repeated digest or a plaintext
+entry refuses boot. The count of clients holding two digests is exported as
+`ai_service_clients_rotating`, with no label; the client ids are logged at
+start-up, never used as a metric label (S-11).
+
 Tests:
 `test_service_client_guard.py::test_unknown_client_and_wrong_secret_are_indistinguishable`,
+`test_service_client_guard.py::test_both_digests_loaded_authenticate_the_old_and_the_new_secret`,
+`test_service_client_guard.py::test_a_rotation_has_no_401_window`,
+`test_service_client_guard.py::test_start_up_counts_the_clients_mid_rotation`,
 `test_service_client_guard.py::test_an_authenticated_client_without_the_scope_is_forbidden`,
 `test_execution_guard.py::test_a_jwt_beside_a_service_client_is_never_read`,
 `test_execution_guard.py::test_an_undeclared_route_is_refused_whatever_it_carries`,
@@ -1672,21 +1682,46 @@ stay inside Vault (and its own disaster-recovery backups); the key's
 
 ### Key rotation: service-client secrets
 
-Measured from `auth-sdk-m8` (`ConsumerCredentialRegistry`): the registry
-holds **one** digest per client id and refuses a duplicate id, so there is
-no overlap mechanism. A secret cannot be valid in its old and new form at
-once. Rotation is therefore a short, coordinated cutover:
+Measured from `auth-sdk-m8` 3.3.0 (`ConsumerCredential`, re-exported by
+`fastapi-m8` 4.7.0): a client id holds at most **two** digests
+(`MAX_DIGESTS_PER_CLIENT`), and either secret authenticates. Every check
+runs the same two constant-time hash-and-compare operations whether the
+client holds one digest or two, so an overlap is not observable from
+timing. The rotation therefore has no `401` window:
 
 1. Generate the new secret and its digest (*Key generation*).
-2. Replace the client's digest in `AI_SERVICE_CLIENTS` and its secret in the
-   client's own configuration, then restart both, gateway first.
-3. Between the two restarts the client's calls answer `401`. An
-   asynchronous run fails its attempt and is retried by media-service's
-   attempt policy; a synchronous search degrades to FTS-only.
+2. Make the client's `secret` in `AI_SERVICE_CLIENTS` a list of the old
+   digest and the new one, `"secret": ["sha256$<old>", "sha256$<new>"]`,
+   and restart every gateway replica. Both secrets now authenticate; the
+   gateway logs the client id at start-up and `ai_service_clients_rotating`
+   counts it.
+3. Switch the client's own configuration to the new secret and restart it.
+   Its calls authenticate before and after its restart.
+4. Once every client replica sends the new secret, make `secret` the new
+   digest alone and restart every gateway replica.
+   `ai_service_clients_rotating` returns to `0`; the old secret now answers
+   `401`.
 
-Registering a second client id instead does not give an overlap: job
-contexts bind `azp`, and media-service mints for a fixed client id. Rotate
-at once, outside a scheduled rotation, when a secret may have leaked.
+Boot refuses a third digest, an empty list, a repeated digest and a
+plaintext entry in the list. A list of one digest is the same as the plain
+string. A finished rotation leaves no list behind: a gauge that stays above
+`0` is an unfinished rotation, and the old secret still works until it is
+removed.
+
+A secret that may have leaked is not rotated with an overlap: replace the
+digest outright, outside any scheduled rotation, and accept the client's
+`401`s until it restarts with the new secret. An asynchronous run fails its
+attempt and is retried by media-service's attempt policy; a synchronous
+search degrades to FTS-only. Registering a second client id is still no
+substitute: job contexts bind `azp`, and media-service mints for a fixed
+client id.
+
+Tests:
+`test_service_client_guard.py::test_a_rotation_has_no_401_window`,
+`test_service_client_guard.py::test_both_digests_loaded_authenticate_the_old_and_the_new_secret`,
+`test_service_client_guard.py::test_start_up_counts_the_clients_mid_rotation`,
+`test_settings_refusals.py::test_a_rotation_overlap_holds_two_digests`,
+`test_settings_refusals.py::test_service_client_refusals`.
 
 ### Key rotation: job-context signing keys (`kid`)
 

@@ -8,6 +8,8 @@ stream, start-up assertions) and the gateway's own ``/meta`` and typed-error
 handler.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.responses import Response
 from sqlmodel import select
@@ -30,10 +32,13 @@ from .core.deps import auth, clock, credential_store, engine
 from .core.errors import GatewayError, gateway_error_handler
 from .core.events import make_lifespan_extras
 from .core.meta import install_gateway_meta
+from .core.metrics import SERVICE_CLIENTS_ROTATING
 from .core.spool_check import assert_local_spool
 from .installation import check_installation
 from .scheduler.jobs import expected_jobs
 from .scheduler.runner import last_successes
+
+logger = logging.getLogger(__name__)
 
 
 async def check_db() -> HealthCheckResult:
@@ -122,6 +127,24 @@ async def check_credential_keys() -> None:
         credential_store.check_coverage(connection)
 
 
+async def report_service_client_rotations() -> None:
+    """
+    Start-up report: count the clients mid-rotation (T34c).
+
+    A client holding two secret digests accepts its old and new secret alike;
+    the overlap ends when the old digest is removed. The gauge is a count only
+    (S-11); the client ids go to the log, never to a metric label.
+    """
+    rotating = settings.service_clients.rotating_client_ids
+    SERVICE_CLIENTS_ROTATING.set(len(rotating))
+    if rotating:
+        logger.warning(
+            "service clients %s hold two secret digests: once each client "
+            "sends its new secret, remove the old digest and restart",
+            sorted(rotating),
+        )
+
+
 def _metrics_response() -> Response:
     """Render the Prometheus exposition."""
     data, content_type = render_metrics()
@@ -190,6 +213,7 @@ def build_app(app_settings: Settings) -> FastAPI:
                 check_spool_filesystem,
                 check_installation_identity,
                 check_credential_keys,
+                report_service_client_rotations,
             ],
             configure=configure,
         ),

@@ -28,6 +28,8 @@ ISSUER_SEED = bytes(range(32))
 ISSUER_PUBLIC = public_key_from_seed(ISSUER_SEED)
 ISSUER_KID = derive_kid(ISSUER_PUBLIC)
 SECRET_HASH = ConsumerCredential.create("x", "s" * 64).encoded_secret
+NEXT_HASH = ConsumerCredential.create("x", "n" * 64).encoded_secret
+THIRD_HASH = ConsumerCredential.create("x", "t" * 64).encoded_secret
 
 
 def client_entry(
@@ -447,6 +449,28 @@ def test_service_clients_parse(build: Build) -> None:
     assert clients.has_scope("media-worker", "execute:ocr")
     assert not clients.has_scope("media-worker", "execute:embedding")
     assert clients.registry.verify("media-worker", "s" * 64) is not None
+    assert clients.rotating_client_ids == frozenset()
+
+
+def test_a_rotation_overlap_holds_two_digests(build: Build) -> None:
+    """T34c: during a rotation a client's secret lists the old and new digest."""
+    settings = build(
+        AI_SERVICE_CLIENTS=_clients(
+            **{
+                "media-worker": {
+                    "secret": [SECRET_HASH, NEXT_HASH],
+                    "scopes": ["execute:ocr"],
+                },
+                "media-service": {"secret": [SECRET_HASH], "scopes": []},
+            }
+        )
+    )
+    clients = settings.service_clients
+    assert clients.registry.verify("media-worker", "s" * 64) is not None
+    assert clients.registry.verify("media-worker", "n" * 64) is not None
+    assert clients.registry.verify("media-worker", "t" * 64) is None
+    assert clients.registry.verify("media-service", "n" * 64) is None
+    assert clients.rotating_client_ids == frozenset({"media-worker"})
 
 
 @pytest.mark.parametrize(
@@ -461,6 +485,23 @@ def test_service_clients_parse(build: Build) -> None:
             "never in plaintext",
         ),
         (_clients(a={"secret": "sha256$zz$zz", "scopes": []}), "malformed"),
+        (
+            _clients(a={"secret": [SECRET_HASH, NEXT_HASH, THIRD_HASH], "scopes": []}),
+            "at most 2 during a rotation, not 3",
+        ),
+        (_clients(a={"secret": [], "scopes": []}), "at most 2 during a rotation"),
+        (
+            _clients(a={"secret": [SECRET_HASH, "plaintext-secret"], "scopes": []}),
+            "never in plaintext",
+        ),
+        (
+            _clients(a={"secret": [SECRET_HASH, SECRET_HASH], "scopes": []}),
+            "repeats a digest",
+        ),
+        (
+            _clients(a={"secret": [SECRET_HASH, 7], "scopes": []}),
+            "must be an object with secret",
+        ),
         (_clients(a=client_entry(["execute:chat"])), "unknown scopes"),
         (_clients(a=client_entry(["execute:ocr", "execute:ocr"])), "repeats a scope"),
         (

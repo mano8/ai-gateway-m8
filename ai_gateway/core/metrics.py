@@ -74,6 +74,11 @@ VAULT_ORPHAN_PATHS: Final = Gauge(
     ["state"],
 )
 
+SERVICE_CLIENTS_ROTATING: Final = Gauge(
+    "ai_service_clients_rotating",
+    "Service clients holding two secret digests (a rotation in progress, T34c)",
+)
+
 _BREAKER_LEVEL: Final = {
     BreakerState.CLOSED: 0,
     BreakerState.HALF_OPEN: 1,
@@ -106,4 +111,5 @@ def label_allowlist() -> dict[str, frozenset[str]]:
         "ai_credential_material_lost": frozenset(),
         "ai_vault_orphan_paths": frozenset({"state"}),
         "ai_reservations_settled": frozenset({"outcome"}),
+        "ai_service_clients_rotating": frozenset(),
     }

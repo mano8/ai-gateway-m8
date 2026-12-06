@@ -297,7 +297,9 @@ The settings refuse to boot on any contradiction they can see:
   under `production`/strict;
 - the same key in two key files, or (under `production`/strict) the same
   secret value for two purposes;
-- an `AI_SERVICE_CLIENTS` entry with a plaintext secret, an unknown scope,
+- an `AI_SERVICE_CLIENTS` entry with a plaintext secret, more than two
+  secret digests (two only while a rotation overlaps, `SECURITY.md` *Key
+  rotation: service-client secrets*), a repeated digest, an unknown scope,
   `job-context:issue` without public keys, a key whose `kid` it does not
   derive, or one key under two clients;
 - an `AI_DATA_CLASS_POLICY` that lets `restricted` reach an external provider
