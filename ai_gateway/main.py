@@ -34,7 +34,7 @@ from .core.events import make_lifespan_extras
 from .core.meta import install_gateway_meta
 from .core.metrics import SERVICE_CLIENTS_ROTATING
 from .core.spool_check import assert_local_spool
-from .installation import check_installation
+from .installation import CloneKeys, check_clone_keys, check_installation
 from .scheduler.jobs import expected_jobs
 from .scheduler.runner import last_successes
 
@@ -119,6 +119,8 @@ async def check_spool_filesystem() -> None:
 async def check_installation_identity() -> None:
     """Start-up assertion: the database records this installation (C-14)."""
     check_installation(engine._engine, settings.AI_DEPLOYMENT_ID)
+    # A clone never runs on its source's KEK or receipt key (T34d).
+    check_clone_keys(engine._engine, CloneKeys.configured(settings))
 
 
 async def check_credential_keys() -> None:
