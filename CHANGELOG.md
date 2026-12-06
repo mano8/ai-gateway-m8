@@ -8,6 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Installation copies** (`T34d`): `python -m ai_gateway.installation
+  clone-init --confirm-source <recorded id> --source-receipt-kid <kid|none>
+  [--dry-run]`, run as the schema owner on a copied `ai_db` configured with
+  a new `AI_DEPLOYMENT_ID`, a new KEK (or transit key and AppRole) and a new
+  receipt seed. It refuses unless the configured id is new and the source is
+  confirmed, while a scheduler lease is live, and while a configured KEK
+  wrapped a copied row or the receipt `kid` is the source's. In one audited
+  transaction, every copied version takes the D-43 (l) material-loss
+  transition (reason `clone_init`) and has its envelope and fingerprint
+  cleared. Every artifact row is parked as `manual_cleanup_required
+  (material_lost)`, and every credential not `deleted` becomes
+  `reprovision_required`. In-flight executions, spool reservations,
+  job-context replay rows, the restore state and the scheduler leases are
+  cleared. `ai_installation` records `cloned_from`, the source's KEK
+  fingerprints and receipt `kid`, then the new id. Vault KV and the sweeper
+  stay inside the new id's namespace and file prefix. Prestart and the web
+  start-up then refuse a clone configured with its source's KEK or receipt
+  `kid`. No schema change.
+
 - **Service-client secret overlap** (`T34c`): an `AI_SERVICE_CLIENTS`
   client's `secret` is one `sha256$<salt>$<digest>` encoding, or, during a
   rotation, a list of two (the old and the new); either secret
@@ -66,6 +85,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no API change); the `>=0.3.0` floor stays.
 
 ### Documentation
+
+- `SECURITY.md`: an *Installation copies: `clone-init` (T34d)* control
+  section with its tests. *Installation identity and copies* is the
+  `clone-init` runbook instead of "a copy that keeps running beside its
+  source is not supported". *Restore* states that `clone-init` is not a
+  restore.
 
 - `SECURITY.md`: a *KEK-loss recovery (T34b)* control section with its
   tests. *KEK backup and loss* states the procedure instead of "no supported

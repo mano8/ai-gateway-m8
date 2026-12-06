@@ -539,6 +539,79 @@ Tests:
 `test_kek_loss.py::test_a_local_generation_is_not_covered_by_a_transit_replica`,
 `test_database_store.py::test_start_up_refuses_a_missing_generation`.
 
+### Installation copies: `clone-init` (T34d)
+
+A copy of `ai_db` holds its source's installation id, credential material,
+provider-file rows and in-flight state. Until it is made a new installation,
+nothing starts on it: `ai-migrate`'s `init`, the web and the scheduler all
+refuse an `AI_DEPLOYMENT_ID` the database does not record.
+`python -m ai_gateway.installation clone-init`, run as the schema owner,
+makes it one:
+
+- **It refuses** unless the database records an installation, the configured
+  id differs from it (and from the id it was itself cloned from), and
+  `--confirm-source` names it; while a scheduler lease is live; while any
+  configured KEK generation or transit key is one that wrapped a copied row;
+  and while the configured receipt `kid` equals `--source-receipt-kid`. A
+  `local` KEK is compared by its generation label, and a transit key by its
+  name, because every transit key numbers its versions from 1.
+- **One audited transaction**, which a refusal leaves untouched:
+  - Prepared writes are aborted.
+  - Every live version takes the material-loss transition
+    (`credentials/material_loss.py`, reason `clone_init`): `material_lost_at`
+    is set, never `material_destroyed_at`.
+  - Every remote-artifact row is parked as `manual_cleanup_required
+    (material_lost)`. The scheduler never retries that state, and only
+    `accept-residual` closes it.
+  - Every envelope and fingerprint column is cleared.
+  - Every credential not `deleted` becomes `reprovision_required`, its
+    bindings following. A `provisioning` credential with nothing committed
+    is `deleted`.
+  - In-flight executions end: `receiving`, `spooled` and `pending` become
+    `abandoned`, and `dispatching` becomes `charged_uncertain`, after the
+    occupancy counters are recounted.
+  - Spool reservations are released without touching a file.
+  - `ai_job_context_use` is emptied, the restore state cleared and the
+    scheduler leases released (their `epoch` stays).
+  - `ai_installation` records `cloned_from`, the source's KEK fingerprints
+    and its receipt `kid`, then the new id. One
+    `installation.clone_init` admin row records the counts.
+- **The source is never touched.** A lost version is never read, destroyed
+  or purged, so no source Vault path is deleted. Vault KV listing,
+  reconciliation and purges stay inside `<prefix>/<new id>/`, and the
+  copied rows' `kv_path`s are outside it. The sweeper lists only the new
+  id's file prefix, and every copied artifact row is parked with no secret
+  to prove anything with. A job context minted for the source names the
+  source's audience and is `context_invalid` on the clone.
+- **Every later start** of the clone refuses a configured KEK or receipt
+  `kid` that is the source's (`check_clone_keys`, in `prestart` and the
+  web start-up validators).
+- It prints counts only. `--dry-run` takes every refusal, reports the counts
+  and rolls back. Once it has run, the recorded id is the clone's, so a
+  second run is refused.
+
+**Residual:** the copied provider keys are gone from the clone and each
+owner re-enters theirs. The source's provider files tracked by copied rows
+are the source's to clean; on the clone they stay parked until an operator
+accepts them as a residual. The source's receipt `kid` is not stored in
+`ai_db`, so it is the operator's input. The scheduler lease is the only
+stop-first check the command can see; a web replica is refused anyway,
+since the id it is configured with is not recorded until the command
+commits. `ai_usage` and the rate windows are copied as they were: the
+clone's budget starts by counting the source's spend for the day.
+
+Tests:
+`test_clone_init.py::test_a_copy_becomes_a_new_installation`,
+`test_clone_init.py::test_an_empty_database_records_nothing_to_clone`,
+`test_clone_init.py::test_the_clone_starts_only_after_clone_init_and_on_its_own_keys`,
+`test_clone_init.py::test_check_clone_keys`,
+`test_clone_init.py::test_a_context_minted_for_the_source_is_invalid_on_the_clone`,
+`test_clone_init.py::test_a_clone_sharing_the_vault_mount_touches_nothing_of_the_source`,
+`test_clone_init.py::test_the_clones_sweeper_never_deletes_a_provider_file_of_the_source`,
+`test_clone_init.py::test_a_clone_on_the_sources_transit_key_is_refused`,
+`test_clone_init.py::test_the_configured_keys`,
+`test_clone_init.py::test_the_command`.
+
 ### Vault KV writes and reconciliation (T24)
 
 On the `vault` backend the secret is written outside the PostgreSQL
@@ -1824,16 +1897,37 @@ Two deployments must never share one id on a provider account: each would
 take the other's in-flight files for its own.
 
 A copy of a deployment (staging from production, a migrated host kept
-alongside the old one) needs `clone-init`: copied credential material
-destroyed, a new KEK or transit key and AppRole, a new receipt seed,
-a new installation id, and media-service re-pointed to it. **`clone-init`
-is not shipped by this build**, so a copy that keeps running beside its
-source is not supported. Moving a deployment (the source stopped for good)
-keeps its id.
+alongside the old one) is a new installation, made with `clone-init`
+(*Installation copies: `clone-init` (T34d)* above). Moving a deployment (the
+source stopped for good) keeps its id and needs no `clone-init`.
+
+1. Copy `ai_db` and give the copy its own secrets: a new
+   `AI_DEPLOYMENT_ID`, a new KEK (or a new transit key and AppRole; on a
+   shared Vault, a different key name), a new receipt seed with its
+   `AI_EXECUTION_RECEIPT_KID`, and its own, empty spool volume. Never mount
+   the source's spool.
+2. Keep every gateway and scheduler process of the copy stopped. Their
+   start is refused anyway until step 4, and so is `ai-migrate`'s `init`.
+   Run `alembic upgrade head` if the copy's image is newer.
+3. From `ai-migrate`'s environment (the schema-owner role), run
+   `python -m ai_gateway.installation clone-init --confirm-source
+   <the source's AI_DEPLOYMENT_ID> --source-receipt-kid <the source's
+   AI_EXECUTION_RECEIPT_KID, or none> --dry-run` and check the counts.
+   A copied scheduler lease runs out within a minute of the copy.
+4. Run it again without `--dry-run`. It exits `0` with the counts, or `1`
+   with the reason it refused, and nothing changed.
+5. Start the copy. Owners re-enter their keys with `:rotate`. Re-point
+   media-service to the new installation: its audience is
+   `ai-gateway/<new id>` and its receipts carry the new `kid`. The parked
+   rows name the source's provider files: leave them to the source, then
+   close each with `accept-residual`.
 
 ### Restore
 
-After any `ai_db` restore, in this order:
+After any `ai_db` restore, in this order. A restore keeps the
+installation's id. `clone-init` is not a restore and never replaces one: it
+makes a copy a different installation, and a restored database is the same
+one.
 
 1. **Stop every gateway and scheduler process first.**
 2. `python -m ai_gateway.restore reconcile`: the fail-closed reset — every

@@ -9,7 +9,8 @@ The checks, in order, and nothing else:
 3. read ``alembic_version_ai`` (read-only, as the runtime role) and exit
    unless it equals the head packaged in this image;
 4. exit unless the database records this ``AI_DEPLOYMENT_ID`` as its
-   installation;
+   installation, and, on a clone, unless every configured KEK and the
+   receipt ``kid`` differ from its source's (``T34d``);
 5. exit unless this replica holds every KEK and fingerprint-key generation a
    stored credential version needs (D-23), naming the missing ones.
 
@@ -168,7 +169,9 @@ def main() -> int:
             logger.error("spool check failed: %s", exc)
             return 1
     from ai_gateway.installation import (  # noqa: PLC0415
+        CloneKeys,
         InstallationError,
+        check_clone_keys,
         check_installation,
     )
 
@@ -177,6 +180,7 @@ def main() -> int:
         return 1
     try:
         check_installation(engine._engine, settings.AI_DEPLOYMENT_ID)
+        check_clone_keys(engine._engine, CloneKeys.configured(settings))
     except InstallationError as exc:
         logger.error("%s", exc)
         return 1
