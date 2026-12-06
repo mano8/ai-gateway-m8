@@ -488,6 +488,57 @@ Tests:
 `test_settings_refusals.py::test_a_key_reused_across_purposes_is_refused`,
 `test_credentials.py::test_the_canary_never_leaves_the_store`.
 
+### KEK-loss recovery (T34b)
+
+A lost KEK generation, or a lost `vault_transit` key version, loses every
+credential version it wrapped. Restoring the KEK backup is the first remedy
+(*KEK backup and loss* below). Without that backup,
+`python -m ai_gateway.credentials material-lost` writes the loss down, so
+the replicas can start and owners can re-enter their keys:
+
+- **It refuses** without `--confirm <AI_DEPLOYMENT_ID>` naming this
+  installation, when the database records another installation, while a
+  scheduler lease is live, and for a generation no row was wrapped under.
+  It also refuses a generation the configured KEK still opens. A `local`
+  generation counts as covered when its key file is configured. A transit
+  version counts as covered when the KEK probe passes and any of its rows
+  still decrypts. A failing probe (a Vault outage) is a refusal, never a
+  loss.
+- **One audited transaction** applies the material-loss transition, the
+  same code the `vault` KV reconciler uses (`credentials/material_loss.py`),
+  to every version under that generation. `material_lost_at` is set, never
+  `material_destroyed_at`. Every referencing artifact row moves to
+  `manual_cleanup_required (material_lost)`, D-43 (l). A lost current
+  version makes an `active`, `invalid` or `reconfirm_required` credential
+  `reprovision_required`, and its bindings follow. The command writes one
+  `credential.material_lost` audit row per version (reason `kek_lost`) and
+  the operator's `credentials.material_lost` admin row. After the commit,
+  the `credential_material_lost` alert fires per version, as a warning log
+  event and the `ai_credential_material_lost` counter of the process that
+  ran the command.
+- **Lost versions need no key.** The start-up coverage check, `generations`
+  and `rewrap` ignore them, so every replica starts again. A credential
+  whose earlier versions alone were lost stays as it was.
+- It prints counts only, never a key, a generation's key or a secret. A
+  second run changes nothing, and `--dry-run` takes every refusal, reports
+  the counts and rolls back.
+
+**Residual:** the material is unrecoverable: every provider key under the
+generation must be re-entered, and each parked provider file can only be
+closed by `accept-residual` (D-43). The scheduler lease is the only
+stop-first check the command can see, because a web replica holds no lease.
+A web replica started before the loss keeps running until it restarts,
+answering `credential_unavailable` for the lost versions.
+
+Tests:
+`test_kek_loss.py::test_a_lost_kek_generation_is_recovered_by_the_command`,
+`test_kek_loss.py::test_a_dry_run_also_takes_every_refusal`,
+`test_kek_loss.py::test_the_database_must_record_this_installation`,
+`test_kek_loss.py::test_the_vault_kv_backend_has_no_kek`,
+`test_kek_loss.py::test_a_lost_transit_key_version`,
+`test_kek_loss.py::test_a_local_generation_is_not_covered_by_a_transit_replica`,
+`test_database_store.py::test_start_up_refuses_a_missing_generation`.
+
 ### Vault KV writes and reconciliation (T24)
 
 On the `vault` backend the secret is written outside the PostgreSQL
@@ -1674,24 +1725,45 @@ arrive (the activation window).
 ### KEK backup and loss
 
 **KEK loss is credential loss.** Every envelope wrapped under a lost KEK
-generation is unrecoverable, and so are the provider keys in it; the
-gateway has no recovery path by design.
+generation is unrecoverable, and so are the provider keys in it. The
+gateway cannot recover them. It can only record the loss, so the service
+starts again and owners re-enter their keys.
 
 - Back up the KEK (and every escrowed previous generation) separately from
   `ai_db` backups, under different access. A database backup stored next to
   its KEK is a full credential disclosure.
 - Restore-test the KEK backup at each rotation, together with a database
   backup it must open.
-- If a KEK is lost anyway, restore it from that backup. This build has
-  **no supported recovery without it**: every web and scheduler replica
-  refuses to start while a row still holds material under the lost
-  generation, and deleting a credential does not clear its material (the
-  delete is logical, D-43), so nothing can run to remove those rows. A
-  recovery command that destroys unreadable material, after which owners
-  re-enter their keys, is not shipped.
+- **If a KEK is lost anyway, restore it from that backup first.** Until
+  then, every web and scheduler replica refuses to start while a row still
+  holds material under the lost generation. Deleting a credential does not
+  clear its material (the delete is logical, D-43).
+- **Only when no backup can be restored**, record the loss (*KEK-loss
+  recovery (T34b)* above). This loses every key under the generation:
+  1. Stop every gateway and scheduler process. The command refuses while a
+     scheduler lease is live; a killed scheduler's lease runs out within a
+     minute.
+  2. From `ai-migrate`'s environment (the schema-owner role, the remaining
+     KEK files), run
+     `python -m ai_gateway.credentials material-lost --kek-generation <v>
+     --confirm <AI_DEPLOYMENT_ID> --dry-run`. The generation label is the
+     one the start-up refusal names. Check the counts.
+  3. Run it again without `--dry-run`. It prints the versions lost, the
+     credentials affected and made `reprovision_required`, and the
+     artifacts parked.
+  4. Start the gateway and the scheduler. Each owner of a
+     `reprovision_required` credential re-enters the key with `:rotate`.
+     The operator closes each parked provider file with
+     `python -m ai_gateway.execution remote-artifact accept-residual`, after
+     checking the provider's console.
 - With `vault_transit` the same holds for the transit key inside Vault: its
   loss, or a Vault restore that lost versions, loses the credentials it
-  wrapped.
+  wrapped. Replicas still start, because a transit replica cannot tell
+  which versions Vault holds, but every resolution of a lost version
+  answers `credential_unavailable`. Record the loss with
+  `--transit-version <n>`, run where the gateway's Vault AppRole files are
+  mounted: the command verifies the loss by probing Vault and trying to
+  decrypt the version's rows, and refuses while Vault is unreachable.
 - The `vault` KV backend has no KEK. Its secrets are exactly as recoverable
   as Vault's storage, so back Vault up separately from `ai_db`, under
   different access. A Vault restore older than `ai_db` loses the versions

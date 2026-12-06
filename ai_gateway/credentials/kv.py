@@ -617,10 +617,14 @@ class VaultKvCredentialStore:
         return count
 
     def generations(self, connection: Connection) -> KeyGenerations:
-        """No KEK generation; rows per fingerprint-key generation."""
+        """No KEK generation; rows per fingerprint-key generation, lost ones aside."""
         rows = connection.execute(
             sa.select(_V.c.fingerprint_key_version, sa.func.count())
-            .where(_V.c.kv_path.is_not(None), _V.c.fingerprint_key_version.is_not(None))
+            .where(
+                _V.c.kv_path.is_not(None),
+                _V.c.material_lost_at.is_(None),
+                _V.c.fingerprint_key_version.is_not(None),
+            )
             .group_by(_V.c.fingerprint_key_version)
         )
         return KeyGenerations({}, {str(v): int(n) for v, n in rows})

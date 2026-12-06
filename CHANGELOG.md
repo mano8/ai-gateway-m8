@@ -6,7 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **KEK-loss recovery** (`T34b`): `python -m ai_gateway.credentials
+  material-lost (--kek-generation <v> | --transit-version <n>) --confirm
+  <AI_DEPLOYMENT_ID> [--dry-run]`, run from `ai-migrate`'s environment with
+  every gateway and scheduler process stopped, and only when the KEK backup
+  cannot be restored. It refuses while a scheduler lease is live, without
+  the confirmation, for an unknown generation and for one the configured KEK
+  still opens (a transit version is verified against Vault). In one audited
+  transaction, every version under the generation takes the D-43 (l)
+  material-loss transition, with reason `kek_lost`. Its artifacts are
+  parked, a lost current version makes its credential
+  `reprovision_required`, and the `credential_material_lost` alert fires.
+  The command prints counts only and is idempotent. No schema change.
+
 ### Changed
+
+- Versions whose material is lost are ignored by the start-up coverage
+  check, `generations` and `rewrap`, so the replicas start once the loss is
+  recorded. The material-loss transition moved to
+  `credentials/material_loss.py`, shared by the `vault` KV reconciler and
+  the new command; the reconciler's behaviour is unchanged.
 
 - `fastapi-m8` floor `>=4.6.0` → `>=4.6.2`; the lock moves narrowly to
   `fastapi-m8` 4.6.2 and `auth-sdk-m8` 3.2.3 (licence metadata and
@@ -26,6 +47,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation
 
+- `SECURITY.md`: a *KEK-loss recovery (T34b)* control section with its
+  tests. *KEK backup and loss* states the procedure instead of "no supported
+  recovery"; restoring the KEK backup stays the first remedy.
 - `SECURITY.md` (`T34`, `doctools-m8` amendment A2 as revised and its `T42`
   decisions): the D-47 section states that broker-declared values reach the
   sandbox only as non-authoritative `params`, that the receipt never enters

@@ -190,10 +190,26 @@ class LeaseKeeper:
         self._held.clear()
 
 
+def live_leases(connection: sa.Connection) -> list[str]:
+    """
+    The jobs whose lease is live now: a scheduler process still runs.
+
+    The stop-first precondition of the offline operator commands (``T34b``):
+    an orderly stop releases every lease at once; a killed process's lease
+    runs out within :data:`LEASE_TTL_SECONDS`.
+    """
+    return sorted(
+        connection.execute(
+            sa.select(_L.c.job).where(_L.c.lease_until > sa.func.now())
+        ).scalars()
+    )
+
+
 __all__ = [
     "CLAIM_TTL_SECONDS",
     "LEASE_TTL_SECONDS",
     "Lease",
     "LeaseKeeper",
     "fresh_token",
+    "live_leases",
 ]

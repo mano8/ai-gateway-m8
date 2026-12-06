@@ -54,17 +54,15 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Final
 from uuid import UUID
 
 import sqlalchemy as sa
-from ai_sdk_m8.schemas.management import CredentialStatus, RemoteArtifactStatus
+from ai_sdk_m8.schemas.management import CredentialStatus
 from sqlalchemy import Engine, RowMapping
 
 from ai_gateway.controllers.audit import Actor, audited_transaction
-from ai_gateway.controllers.bindings import sync_credential_status
-from ai_gateway.core.metrics import CREDENTIAL_MATERIAL_LOST, VAULT_ORPHAN_PATHS
-from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
+from ai_gateway.core.metrics import VAULT_ORPHAN_PATHS
 from ai_gateway.db_models.credentials import ai_credential
 
 # Only this package may import the version table (TID251, ``ruff.toml`` here).
@@ -74,28 +72,16 @@ from .destruction import destroy_retired
 from .kek import KekError
 from .kv import VaultKvCredentialStore
 from .kv_orphans import OrphanCleaner, OrphanWorkflow
+from .material_loss import locked, mark_lost, report_lost, scope_of, set_status
 
 logger = logging.getLogger(__name__)
 
-_C, _V, _A = ai_credential, ai_credential_version, ai_provider_remote_artifact
-_S = RemoteArtifactStatus
+_C, _V = ai_credential, ai_credential_version
 
 _SCHEDULER: Final = Actor("system", "scheduler")
-_MATERIAL_LOST: Final = "material_lost"
 
 #: ``v<n>``: the only leaf name a version path has.
 _VERSION_KEY: Final = re.compile(r"v([1-9][0-9]{0,8})")
-
-#: Statuses a lost current version turns into ``reprovision_required``; a
-#: ``disabled`` credential stays the owner's stop (re-enabling it is refused
-#: while its pointer names lost material).
-_REPROVISION_FROM: Final = frozenset(
-    {
-        CredentialStatus.ACTIVE.value,
-        CredentialStatus.INVALID.value,
-        CredentialStatus.RECONFIRM_REQUIRED.value,
-    }
-)
 
 #: Prepared versions recovered per pass.
 RECOVERY_BATCH: Final = 100
@@ -128,34 +114,9 @@ class _Listing:
     complete: bool
 
 
-def _scope(row: RowMapping | dict[str, Any]) -> dict[str, object]:
-    return {
-        "scope_type": row["scope_type"],
-        "tenant_id": row["tenant_id"],
-        "owner_user_id": row["owner_user_id"],
-    }
-
-
 def _fenced(c: sa.Connection, fence: sa.ColumnElement[bool] | None) -> bool:
     """Whether the lease still holds (no fence: an operator's pass)."""
     return fence is None or bool(c.execute(sa.select(fence)).scalar())
-
-
-def _locked(c: sa.Connection, credential_id: UUID) -> RowMapping:
-    return (
-        c.execute(sa.select(_C).where(_C.c.id == credential_id).with_for_update())
-        .mappings()
-        .one()
-    )
-
-
-def _status(c: sa.Connection, credential: RowMapping, after: str) -> dict[str, object]:
-    """Move ``credential`` to ``after``; the audit's ``status`` change."""
-    values: dict[str, object] = {"status": after, "updated_at": sa.func.now()}
-    if after == CredentialStatus.DELETED.value:
-        values["deleted_at"] = sa.func.now()
-    c.execute(sa.update(_C).where(_C.c.id == credential["id"]).values(**values))
-    return {"status": {"before": credential["status"], "after": after}}
 
 
 def _close_unprovisioned(c: sa.Connection, credential: RowMapping) -> dict[str, object]:
@@ -170,60 +131,7 @@ def _close_unprovisioned(c: sa.Connection, credential: RowMapping) -> dict[str, 
     ).first()
     if committed is not None:
         return {}
-    return _status(c, credential, CredentialStatus.DELETED.value)
-
-
-def _park(c: sa.Connection, credential_id: UUID, version: int) -> list[UUID]:
-    """D-43 (l): every artifact row of a lost version, ``manual_cleanup_required``."""
-    parked = c.execute(
-        sa.update(_A)
-        .where(
-            _A.c.credential_id == credential_id,
-            _A.c.credential_version == version,
-            sa.or_(
-                _A.c.status != _S.MANUAL_CLEANUP_REQUIRED.value,
-                _A.c.status_reason.is_distinct_from(_MATERIAL_LOST),
-            ),
-        )
-        .values(
-            status=_S.MANUAL_CLEANUP_REQUIRED.value,
-            status_reason=_MATERIAL_LOST,
-            next_attempt_at=sa.func.now(),
-        )
-        .returning(_A.c.id)
-    ).all()
-    return [artifact_id for (artifact_id,) in parked]
-
-
-def _reprovision(
-    c: sa.Connection, credential: RowMapping, version: int
-) -> dict[str, object]:
-    """A lost current version makes a usable credential ``reprovision_required``."""
-    if (
-        credential["current_version"] != version
-        or credential["status"] not in _REPROVISION_FROM
-    ):
-        return {}
-    change = _status(c, credential, CredentialStatus.REPROVISION_REQUIRED.value)
-    return {**change, "bindings_changed": sync_credential_status(c, credential["id"])}
-
-
-def _report_lost(credential_id: UUID, version: int, parked: list[UUID]) -> None:
-    CREDENTIAL_MATERIAL_LOST.inc()
-    # Logs the credential's id, a version number and a count, never the
-    # secret; the rule matches the word "credential" in the event name.
-    logger.warning(  # nosemgrep
-        "credential_material_lost credential_id=%s version=%s artifacts_parked=%s",
-        credential_id,
-        version,
-        len(parked),
-    )
-    for artifact_id in parked:
-        logger.warning(
-            "remote_artifact.manual_cleanup_required artifact_id=%s reason=%s",
-            artifact_id,
-            _MATERIAL_LOST,
-        )
+    return set_status(c, credential, CredentialStatus.DELETED.value)
 
 
 class KvReconciler:
@@ -284,7 +192,7 @@ class KvReconciler:
             c = tx.connection
             if not _fenced(c, fence):
                 return False
-            credential = _locked(c, credential_id)
+            credential = locked(c, credential_id)
             this = sa.and_(_V.c.credential_id == credential_id, _V.c.version == version)
             row = (
                 c.execute(sa.select(_V.c.kv_path).where(this, stale).with_for_update())
@@ -304,7 +212,7 @@ class KvReconciler:
                 _SCHEDULER,
                 "credential.prepare_rolled_back",
                 credential_id,
-                _scope(credential),
+                scope_of(credential),
                 metadata,
             )
         return True
@@ -451,7 +359,7 @@ class KvReconciler:
                     _SCHEDULER,
                     "credential.next_version_raised",
                     credential_id,
-                    _scope(row),
+                    scope_of(row),
                     {"next_version": version + 1},
                 )
             raised += 1
@@ -527,34 +435,12 @@ class KvReconciler:
         fence: sa.ColumnElement[bool] | None,
     ) -> bool:
         with audited_transaction(self._engine) as tx:
-            c = tx.connection
-            if not _fenced(c, fence):
+            if not _fenced(tx.connection, fence):
                 return False
-            credential = _locked(c, credential_id)
-            marked = c.execute(
-                sa.update(_V)
-                .where(
-                    _V.c.credential_id == credential_id, _V.c.version == version, live
-                )
-                .values(material_lost_at=sa.func.now())
-                .returning(_V.c.version)
-            ).first()
-            if marked is None:
+            lost = mark_lost(tx, _SCHEDULER, (credential_id, version), live)
+            if lost is None:
                 return False
-            parked = _park(c, credential_id, version)
-            metadata: dict[str, object] = {
-                "version": version,
-                "artifacts_parked": len(parked),
-                **_reprovision(c, credential, version),
-            }
-            tx.credential(
-                _SCHEDULER,
-                "credential.material_lost",
-                credential_id,
-                _scope(credential),
-                metadata,
-            )
-        _report_lost(credential_id, version, parked)
+        report_lost(lost)
         return True
 
     # --- destruction ------------------------------------------------------------------

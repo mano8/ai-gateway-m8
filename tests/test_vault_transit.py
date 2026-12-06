@@ -138,10 +138,13 @@ class StubVault(requests.adapters.BaseAdapter):
         _, version, encoded = body["ciphertext"].split(":", 2)
         raw = base64.b64decode(encoded)
         aad = base64.b64decode(body["associated_data"])
-        try:
-            plain = AESGCM(self.versions[int(version[1:])]).decrypt(
-                raw[:12], raw[12:], aad
+        key = self.versions.get(int(version[1:]))
+        if key is None:  # a key version Vault no longer holds (T34b)
+            return self._answer(
+                request, 400, {"errors": ["invalid ciphertext: key version not found"]}
             )
+        try:
+            plain = AESGCM(key).decrypt(raw[:12], raw[12:], aad)
         except InvalidTag:
             return self._answer(
                 request, 400, {"errors": ["cipher: message authentication failed"]}
