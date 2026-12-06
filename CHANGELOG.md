@@ -24,6 +24,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Requires `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`. The hash lock moves
   `ai-sdk-m8` from 0.2.0 to 0.3.0 alone.
 
+### Documentation
+
+- `SECURITY.md` (`T34`, `doctools-m8` amendment A2 as revised and its `T42`
+  decisions): the D-47 section states that broker-declared values reach the
+  sandbox only as non-authoritative `params`, that the receipt never enters
+  the sandbox, that a final envelope's `ocr_execution` equals the receipt's
+  four signed fields, and how the expected `ocr_options_hash` is recomputed
+  outside the gateway. The D-25 section adds children at `RLIMIT_CORE` 1 and
+  its residual, the pinned seccomp programs verified by digest at load, the
+  attempt-uid range lock and `kill_reason`.
+- `SECURITY.md` *Live proofs*: the `security-tests-m8` suite's
+  `vault_kv_m8` run (2026-12-05, 90 rows), its `k01` row and `x01`'s KV
+  extension; `vault_kv_m8` is no longer listed as not run live.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

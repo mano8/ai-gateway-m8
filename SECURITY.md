@@ -352,10 +352,13 @@ A passed provider-side expiry is defense in depth, never proof.
 a running stack. The suite is unreleased (0.8.0). On 2026-10-25, at
 commit `1b92fb7`, it passed in full on `vault_transit_m8`. On
 `encrypted_db_m8` every other row passed, and the restore row passed once
-its own setup was corrected. Its rows, by section:
+its own setup was corrected. On 2026-12-05, after `T24` was merged, it
+passed in full on `vault_kv_m8` (90 rows), including the two KV rows below.
+Its rows, by section:
 
 | Section | Live rows |
 | --- | --- |
+| *Vault KV writes and reconciliation (T24)* | `k01` (a `replace` interrupted between its KV write and its commit is rolled back; a write delayed past its rollback never becomes current); `x01`'s KV extension |
 | *Credential storage and decryption*, *Logging, metrics and error disclosure* | `e01`, `u06` (canary keys absent from `pg_dump`, logs, metrics and answers); `s05`–`s07` |
 | *Credential access* | `u01`–`u05`; `f04`, `f05` |
 | *Service clients* | `c02` (no client, wrong secret, unknown client); a registered client **without** a scope is not yet tested |
@@ -365,13 +368,13 @@ its own setup was corrected. Its rows, by section:
 | *Denial of wallet and resource exhaustion* | `f06`, `r01`–`r03` |
 | *Database roles and migrations* | `d05`, `d06`, `b01`, `b02` |
 | *Scheduler lease and fencing*, *Sweepers and recovery* | `t01`; `t02` (Vault stacks) |
-| *Restore* | `x01` |
+| *Restore* | `x01`; on `vault_kv_m8` it also holds a pre-restore KV write until after the first restore scan and checks that it is reconciled as an audited orphan |
 
 Not run live yet: replay through a replica whose clock lags, the D-44
 window, every OCR and spool row (OCR is off on every stack), remote
-artifacts, a change between reservation and marker, the `T33` retention
-predicate with settlement blocked, `postgres_m8` and `vault_kv_m8` (whose
-KV rows this repository's `tests/live/test_vault_kv_stack.py` covers).
+artifacts (the KV-backed remote-artifact cleanup included), a change
+between reservation and marker, the `T33` retention predicate with
+settlement blocked, and `postgres_m8`.
 
 ### Credential storage and decryption
 
@@ -1295,6 +1298,33 @@ only through signatures made inside trusted, isolated components:
    the run's attempt and the configured gateway installation before any
    activation, and stores the verified digest.
 
+What reaches the sandbox from the broker about the gateway is never
+authoritative (`doctools-m8` amendment A2 as revised):
+
+- **The receipt never enters the sandbox.** `merge` takes exactly two
+  inputs, the partial envelope and `in.ocr.json`. The sandbox holds no
+  gateway key, so it could not verify a receipt; the verification belongs
+  to media-service and `doctools-m8`'s `T42a`.
+- **Broker-declared values arrive only as `params`**, a closed object whose
+  schema depends on the invocation kind: `{object_id, ocr_enabled}` for
+  `parse`, `{ocr_execution}` for `merge`, forbidden for `inspect` and
+  `ffprobe`. Like `produced_at`, `params` is non-authoritative: the
+  supervisor attests it as received, the child never checks it, and
+  `T42a` compares it with the database (`object_id`, the run's OCR setting)
+  and with the verified receipt.
+- **A final envelope's `ocr_execution` equals the receipt's four signed
+  fields** `profile_key`, `execution_identity`, `ocr_options_hash` and
+  `execution_id`. `T42a` and every reader compare them with the verified
+  receipt, so a broker that declares another execution is refused. The
+  gateway publishes no provider, model or model revision there;
+  `execution_identity` already commits to them.
+- **The expected `ocr_options_hash` is recomputed outside the gateway**,
+  from the `parse`'s attested `ocr_pages` (each page number minus one,
+  zero-based `OcrOptions.pages`), with the one implementation in
+  `ai-sdk-m8` that the gateway also uses (`T14a`). The gateway returns at
+  most the pages it was asked for, so an OCR page outside the plan means
+  other options and the `merge` refuses it.
+
 Confidentiality of foreign content therefore rests on the sandbox
 supervisor and the gateway. A hostile broker can withhold delivery or
 deliver bytes that differ from the attestation, which is refused: an
@@ -1303,10 +1333,14 @@ block is application-level provenance (what the supervisor reports about
 itself), not remote attestation of the image or host.
 
 Tests:
-`test_mistral_adapter.py::test_the_receipt_verifies_and_binds_the_exact_result_returned`.
-Proven outside this repository: the chain verifier is `doctools-m8`'s
-`T42a`, its use media-service's `T59`–`T61`, and the deployed chain the
-media plan's `T88b`.
+`test_mistral_adapter.py::test_the_receipt_verifies_and_binds_the_exact_result_returned`,
+`test_ocr_digests.py::test_the_gateway_uses_the_sdk_functions`,
+`test_ocr_digests.py::test_options_hash_known_answer`,
+`test_mistral_adapter.py::test_pages_are_held_to_the_reserved_list`.
+Proven outside this repository: the chain verifier and its `params` checks
+are `doctools-m8`'s `T42a`, the closed `params` schema and the two-input
+`merge` its `T42`, its use media-service's `T59`–`T61`, and the deployed
+chain the media plan's `T88b`.
 
 ### The media sandbox the chain relies on (D-25)
 
@@ -1334,9 +1368,39 @@ as it. Stated here because the gateway's disclosure guarantees depend on it:
   supervisor-owned pipes drained to `WORKER_SANDBOX_MAX_STREAM_BYTES` each,
   discarded beyond that and never written to a container log. Diagnostics
   come only from the structured result's closed error codes.
+- **No core dump reaches a host handler.** Children run at `RLIMIT_CORE`
+  1, never 0: at 0 the kernel still hands a dying child's memory, which
+  holds the document being parsed, to a piped `core_pattern` handler on
+  the host (measured with `systemd-coredump`), while at exactly 1 it
+  abandons a piped dump and one byte is below any file dump's minimum. A
+  supervisor whose hard core limit is 0 (`--ulimit core=0`) refuses to
+  start, since no child could then be held at 1. The supervisor itself is
+  non-dumpable, so its attestation seed never reaches a dump. **Residual:**
+  a compromised child can lower its own limit to 0 before crashing; the
+  seccomp rule that would refuse it is a named `doctools-m8` follow-on.
+  The mitigation is a host crash handler that keeps nothing from sandbox
+  containers (media `T86`).
+- **Pinned seccomp programs.** The reviewed filters ship as compiled
+  programs in the package and are checked against their pinned SHA-256
+  digest at load, then installed as-is; the start event announces the
+  digest. What runs is byte for byte the reviewed program, so a change in
+  the image's libseccomp cannot alter the filter unnoticed.
+- **Attempt-uid range lock.** At start, under each broker volume's
+  admission lock, a supervisor refuses to start when its attempt-uid range
+  overlaps one a live supervisor holds, and then holds a lock on its own
+  range for its lifetime. Two supervisors sharing a broker volume can
+  therefore never run two attempts under one uid. **Residual:**
+  supervisors of different deployments that share no volume on one host
+  still rely on the deployment rule of disjoint ranges.
+- **`kill_reason`.** A child ended at its lease, by the watchdog, or by
+  `SIGXFSZ`/`SIGXCPU` ends `killed` with its outputs discarded unread, and
+  the status record says why: `lease`, `output_bytes`, `output_files` or
+  `cpu`. Only `lease` may be retried; the breaches recur with the same
+  input and caps.
 
-Proven outside this repository: `doctools-m8`'s `T42` (the supervisor and its
-seccomp filter) and the media plan's deployed sandbox rows.
+Proven outside this repository: `doctools-m8`'s `T42` (the supervisor, its
+pinned seccomp programs, decisions 3, 8, 13 and 14) and the media plan's
+deployed sandbox rows.
 
 ### Database roles and migrations (D-04)
 
