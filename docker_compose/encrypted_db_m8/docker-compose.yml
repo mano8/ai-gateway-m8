@@ -153,7 +153,7 @@ services:
   # The issuer (fa-auth-m8): users, JWKS, revocation and the event stream.
   # Stack configuration only: the gateway is one PRIVATE_API_CONSUMERS row.
   auth_user_service:
-    image: tepochtli/fa-auth-m8:2.2.3
+    image: tepochtli/fa-auth-m8:2.2.5
     env_file: [./auth.env]
     configs:
       - source: environment_only_dotenv
