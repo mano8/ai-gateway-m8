@@ -1,14 +1,16 @@
 # The gateway is PostgreSQL-only (its own ai_db), so fastapi-m8 is taken with
 # the db and postgres extras alone.
 #
-# fastapi-m8 floor: 4.6.0, the minor that adds build_service_client_guard and
-# re-exports the consumer credential registry and the internal header names.
+# fastapi-m8 floor: 4.6.2. 4.6.0 is the minor that adds
+# build_service_client_guard and re-exports the consumer credential registry
+# and the internal header names; 4.6.2 (auth-sdk-m8 3.2.3) is the current
+# published patch, licence metadata and release-SBOM fixes only.
 # ai-sdk-m8 0.2.0 carries the signed-object rule (jobcontext extra), the C-01
 # schemas and the management wire models; 0.3.0 adds the C-01 OCR digests
 # (ocr_options_hash, ocr_result_sha256) the gateway now uses. Both are pinned
 # in the hash lock with a narrow `pip-compile --upgrade-package` move once each
 # is on PyPI.
-fastapi-m8[db,postgres]>=4.6.0,<5.0.0
+fastapi-m8[db,postgres]>=4.6.2,<5.0.0
 ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0
 uvicorn>=0.54.0
 
