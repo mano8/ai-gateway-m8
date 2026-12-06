@@ -399,7 +399,10 @@ class DatabaseCredentialStore:
             connection.execute(
                 _versions_with_context()
                 .where(
-                    _V.c.ciphertext.is_not(None), column.is_not(None), column != active
+                    _V.c.ciphertext.is_not(None),
+                    _V.c.material_lost_at.is_(None),
+                    column.is_not(None),
+                    column != active,
                 )
                 .order_by(_V.c.credential_id, _V.c.version)
                 .limit(BATCH)
@@ -461,12 +464,21 @@ class DatabaseCredentialStore:
         return count
 
     def generations(self, connection: Connection) -> KeyGenerations:
-        """Rows per KEK and fingerprint-key generation, material rows only."""
+        """
+        Rows per KEK and fingerprint-key generation: material rows only.
+
+        A version whose material is lost (``material_lost_at``, ``T34b``) needs
+        no key any more, so it neither blocks a start nor counts as stale.
+        """
 
         def counts(column: sa.Column[Any]) -> dict[str, int]:
             rows = connection.execute(
                 sa.select(column, sa.func.count())
-                .where(_V.c.ciphertext.is_not(None), column.is_not(None))
+                .where(
+                    _V.c.ciphertext.is_not(None),
+                    _V.c.material_lost_at.is_(None),
+                    column.is_not(None),
+                )
                 .group_by(column)
             )
             return {str(value): int(count) for value, count in rows}
@@ -489,6 +501,41 @@ class DatabaseCredentialStore:
                 "stored credential versions need key generations this replica "
                 f"does not hold: kek={missing_kek} fingerprint={missing_fp}"
             )
+
+    def still_readable(
+        self, connection: Connection, provider: str, version: str
+    ) -> bool:
+        """
+        Whether the configured KEK still opens generation ``version`` (``T34b``).
+
+        A ``local`` generation is readable exactly when its key file is
+        configured. A ``vault_transit`` replica *covers* every transit version
+        by assumption, so the generation is tried: after a passing probe (a
+        :class:`KekError` otherwise: a Vault outage proves nothing), it is
+        readable when any of its live rows' data keys unwraps.
+        """
+        if provider != self._kek.provider or not self._kek.covers(version):
+            return False
+        if provider == "local":
+            return True
+        self._kek.probe()
+        rows = connection.execute(
+            _versions_with_context().where(
+                _V.c.kek_provider == provider,
+                _V.c.kek_key_version == version,
+                _V.c.ciphertext.is_not(None),
+                _V.c.material_lost_at.is_(None),
+            )
+        ).mappings()
+        for row in rows:
+            aad = version_aad(identity_of(row), row["version"])
+            try:
+                dek = bytearray(self._kek.unwrap(_envelope(row).wrapped, aad))
+            except KekError:
+                continue
+            dek[:] = bytes(len(dek))
+            return True
+        return False
 
     async def health(self) -> HealthCheckResult:
         """The KEK probe: this replica can wrap and unwrap under its active key."""

@@ -7,7 +7,8 @@
 # published patch, licence metadata and release-SBOM fixes only.
 # ai-sdk-m8 0.2.0 carries the signed-object rule (jobcontext extra), the C-01
 # schemas and the management wire models; 0.3.0 adds the C-01 OCR digests
-# (ocr_options_hash, ocr_result_sha256) the gateway now uses. Both are pinned
+# (ocr_options_hash, ocr_result_sha256) the gateway now uses; 0.3.1 (locked)
+# fixes its release SBOM only. Both are pinned
 # in the hash lock with a narrow `pip-compile --upgrade-package` move once each
 # is on PyPI.
 fastapi-m8[db,postgres]>=4.6.2,<5.0.0

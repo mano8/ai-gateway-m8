@@ -352,10 +352,13 @@ A passed provider-side expiry is defense in depth, never proof.
 a running stack. The suite is unreleased (0.8.0). On 2026-10-25, at
 commit `1b92fb7`, it passed in full on `vault_transit_m8`. On
 `encrypted_db_m8` every other row passed, and the restore row passed once
-its own setup was corrected. Its rows, by section:
+its own setup was corrected. On 2026-12-05, after `T24` was merged, it
+passed in full on `vault_kv_m8` (90 rows), including the two KV rows below.
+Its rows, by section:
 
 | Section | Live rows |
 | --- | --- |
+| *Vault KV writes and reconciliation (T24)* | `k01` (a `replace` interrupted between its KV write and its commit is rolled back; a write delayed past its rollback never becomes current); `x01`'s KV extension |
 | *Credential storage and decryption*, *Logging, metrics and error disclosure* | `e01`, `u06` (canary keys absent from `pg_dump`, logs, metrics and answers); `s05`–`s07` |
 | *Credential access* | `u01`–`u05`; `f04`, `f05` |
 | *Service clients* | `c02` (no client, wrong secret, unknown client); a registered client **without** a scope is not yet tested |
@@ -365,13 +368,13 @@ its own setup was corrected. Its rows, by section:
 | *Denial of wallet and resource exhaustion* | `f06`, `r01`–`r03` |
 | *Database roles and migrations* | `d05`, `d06`, `b01`, `b02` |
 | *Scheduler lease and fencing*, *Sweepers and recovery* | `t01`; `t02` (Vault stacks) |
-| *Restore* | `x01` |
+| *Restore* | `x01`; on `vault_kv_m8` it also holds a pre-restore KV write until after the first restore scan and checks that it is reconciled as an audited orphan |
 
 Not run live yet: replay through a replica whose clock lags, the D-44
 window, every OCR and spool row (OCR is off on every stack), remote
-artifacts, a change between reservation and marker, the `T33` retention
-predicate with settlement blocked, `postgres_m8` and `vault_kv_m8` (whose
-KV rows this repository's `tests/live/test_vault_kv_stack.py` covers).
+artifacts (the KV-backed remote-artifact cleanup included), a change
+between reservation and marker, the `T33` retention predicate with
+settlement blocked, and `postgres_m8`.
 
 ### Credential storage and decryption
 
@@ -484,6 +487,57 @@ Tests:
 `test_settings_refusals.py::test_plain_http_vault_is_refused_under_production`,
 `test_settings_refusals.py::test_a_key_reused_across_purposes_is_refused`,
 `test_credentials.py::test_the_canary_never_leaves_the_store`.
+
+### KEK-loss recovery (T34b)
+
+A lost KEK generation, or a lost `vault_transit` key version, loses every
+credential version it wrapped. Restoring the KEK backup is the first remedy
+(*KEK backup and loss* below). Without that backup,
+`python -m ai_gateway.credentials material-lost` writes the loss down, so
+the replicas can start and owners can re-enter their keys:
+
+- **It refuses** without `--confirm <AI_DEPLOYMENT_ID>` naming this
+  installation, when the database records another installation, while a
+  scheduler lease is live, and for a generation no row was wrapped under.
+  It also refuses a generation the configured KEK still opens. A `local`
+  generation counts as covered when its key file is configured. A transit
+  version counts as covered when the KEK probe passes and any of its rows
+  still decrypts. A failing probe (a Vault outage) is a refusal, never a
+  loss.
+- **One audited transaction** applies the material-loss transition, the
+  same code the `vault` KV reconciler uses (`credentials/material_loss.py`),
+  to every version under that generation. `material_lost_at` is set, never
+  `material_destroyed_at`. Every referencing artifact row moves to
+  `manual_cleanup_required (material_lost)`, D-43 (l). A lost current
+  version makes an `active`, `invalid` or `reconfirm_required` credential
+  `reprovision_required`, and its bindings follow. The command writes one
+  `credential.material_lost` audit row per version (reason `kek_lost`) and
+  the operator's `credentials.material_lost` admin row. After the commit,
+  the `credential_material_lost` alert fires per version, as a warning log
+  event and the `ai_credential_material_lost` counter of the process that
+  ran the command.
+- **Lost versions need no key.** The start-up coverage check, `generations`
+  and `rewrap` ignore them, so every replica starts again. A credential
+  whose earlier versions alone were lost stays as it was.
+- It prints counts only, never a key, a generation's key or a secret. A
+  second run changes nothing, and `--dry-run` takes every refusal, reports
+  the counts and rolls back.
+
+**Residual:** the material is unrecoverable: every provider key under the
+generation must be re-entered, and each parked provider file can only be
+closed by `accept-residual` (D-43). The scheduler lease is the only
+stop-first check the command can see, because a web replica holds no lease.
+A web replica started before the loss keeps running until it restarts,
+answering `credential_unavailable` for the lost versions.
+
+Tests:
+`test_kek_loss.py::test_a_lost_kek_generation_is_recovered_by_the_command`,
+`test_kek_loss.py::test_a_dry_run_also_takes_every_refusal`,
+`test_kek_loss.py::test_the_database_must_record_this_installation`,
+`test_kek_loss.py::test_the_vault_kv_backend_has_no_kek`,
+`test_kek_loss.py::test_a_lost_transit_key_version`,
+`test_kek_loss.py::test_a_local_generation_is_not_covered_by_a_transit_replica`,
+`test_database_store.py::test_start_up_refuses_a_missing_generation`.
 
 ### Vault KV writes and reconciliation (T24)
 
@@ -1295,6 +1349,33 @@ only through signatures made inside trusted, isolated components:
    the run's attempt and the configured gateway installation before any
    activation, and stores the verified digest.
 
+What reaches the sandbox from the broker about the gateway is never
+authoritative (`doctools-m8` amendment A2 as revised):
+
+- **The receipt never enters the sandbox.** `merge` takes exactly two
+  inputs, the partial envelope and `in.ocr.json`. The sandbox holds no
+  gateway key, so it could not verify a receipt; the verification belongs
+  to media-service and `doctools-m8`'s `T42a`.
+- **Broker-declared values arrive only as `params`**, a closed object whose
+  schema depends on the invocation kind: `{object_id, ocr_enabled}` for
+  `parse`, `{ocr_execution}` for `merge`, forbidden for `inspect` and
+  `ffprobe`. Like `produced_at`, `params` is non-authoritative: the
+  supervisor attests it as received, the child never checks it, and
+  `T42a` compares it with the database (`object_id`, the run's OCR setting)
+  and with the verified receipt.
+- **A final envelope's `ocr_execution` equals the receipt's four signed
+  fields** `profile_key`, `execution_identity`, `ocr_options_hash` and
+  `execution_id`. `T42a` and every reader compare them with the verified
+  receipt, so a broker that declares another execution is refused. The
+  gateway publishes no provider, model or model revision there;
+  `execution_identity` already commits to them.
+- **The expected `ocr_options_hash` is recomputed outside the gateway**,
+  from the `parse`'s attested `ocr_pages` (each page number minus one,
+  zero-based `OcrOptions.pages`), with the one implementation in
+  `ai-sdk-m8` that the gateway also uses (`T14a`). The gateway returns at
+  most the pages it was asked for, so an OCR page outside the plan means
+  other options and the `merge` refuses it.
+
 Confidentiality of foreign content therefore rests on the sandbox
 supervisor and the gateway. A hostile broker can withhold delivery or
 deliver bytes that differ from the attestation, which is refused: an
@@ -1303,10 +1384,14 @@ block is application-level provenance (what the supervisor reports about
 itself), not remote attestation of the image or host.
 
 Tests:
-`test_mistral_adapter.py::test_the_receipt_verifies_and_binds_the_exact_result_returned`.
-Proven outside this repository: the chain verifier is `doctools-m8`'s
-`T42a`, its use media-service's `T59`–`T61`, and the deployed chain the
-media plan's `T88b`.
+`test_mistral_adapter.py::test_the_receipt_verifies_and_binds_the_exact_result_returned`,
+`test_ocr_digests.py::test_the_gateway_uses_the_sdk_functions`,
+`test_ocr_digests.py::test_options_hash_known_answer`,
+`test_mistral_adapter.py::test_pages_are_held_to_the_reserved_list`.
+Proven outside this repository: the chain verifier and its `params` checks
+are `doctools-m8`'s `T42a`, the closed `params` schema and the two-input
+`merge` its `T42`, its use media-service's `T59`–`T61`, and the deployed
+chain the media plan's `T88b`.
 
 ### The media sandbox the chain relies on (D-25)
 
@@ -1334,9 +1419,39 @@ as it. Stated here because the gateway's disclosure guarantees depend on it:
   supervisor-owned pipes drained to `WORKER_SANDBOX_MAX_STREAM_BYTES` each,
   discarded beyond that and never written to a container log. Diagnostics
   come only from the structured result's closed error codes.
+- **No core dump reaches a host handler.** Children run at `RLIMIT_CORE`
+  1, never 0: at 0 the kernel still hands a dying child's memory, which
+  holds the document being parsed, to a piped `core_pattern` handler on
+  the host (measured with `systemd-coredump`), while at exactly 1 it
+  abandons a piped dump and one byte is below any file dump's minimum. A
+  supervisor whose hard core limit is 0 (`--ulimit core=0`) refuses to
+  start, since no child could then be held at 1. The supervisor itself is
+  non-dumpable, so its attestation seed never reaches a dump. **Residual:**
+  a compromised child can lower its own limit to 0 before crashing; the
+  seccomp rule that would refuse it is a named `doctools-m8` follow-on.
+  The mitigation is a host crash handler that keeps nothing from sandbox
+  containers (media `T86`).
+- **Pinned seccomp programs.** The reviewed filters ship as compiled
+  programs in the package and are checked against their pinned SHA-256
+  digest at load, then installed as-is; the start event announces the
+  digest. What runs is byte for byte the reviewed program, so a change in
+  the image's libseccomp cannot alter the filter unnoticed.
+- **Attempt-uid range lock.** At start, under each broker volume's
+  admission lock, a supervisor refuses to start when its attempt-uid range
+  overlaps one a live supervisor holds, and then holds a lock on its own
+  range for its lifetime. Two supervisors sharing a broker volume can
+  therefore never run two attempts under one uid. **Residual:**
+  supervisors of different deployments that share no volume on one host
+  still rely on the deployment rule of disjoint ranges.
+- **`kill_reason`.** A child ended at its lease, by the watchdog, or by
+  `SIGXFSZ`/`SIGXCPU` ends `killed` with its outputs discarded unread, and
+  the status record says why: `lease`, `output_bytes`, `output_files` or
+  `cpu`. Only `lease` may be retried; the breaches recur with the same
+  input and caps.
 
-Proven outside this repository: `doctools-m8`'s `T42` (the supervisor and its
-seccomp filter) and the media plan's deployed sandbox rows.
+Proven outside this repository: `doctools-m8`'s `T42` (the supervisor, its
+pinned seccomp programs, decisions 3, 8, 13 and 14) and the media plan's
+deployed sandbox rows.
 
 ### Database roles and migrations (D-04)
 
@@ -1610,24 +1725,45 @@ arrive (the activation window).
 ### KEK backup and loss
 
 **KEK loss is credential loss.** Every envelope wrapped under a lost KEK
-generation is unrecoverable, and so are the provider keys in it; the
-gateway has no recovery path by design.
+generation is unrecoverable, and so are the provider keys in it. The
+gateway cannot recover them. It can only record the loss, so the service
+starts again and owners re-enter their keys.
 
 - Back up the KEK (and every escrowed previous generation) separately from
   `ai_db` backups, under different access. A database backup stored next to
   its KEK is a full credential disclosure.
 - Restore-test the KEK backup at each rotation, together with a database
   backup it must open.
-- If a KEK is lost anyway, restore it from that backup. This build has
-  **no supported recovery without it**: every web and scheduler replica
-  refuses to start while a row still holds material under the lost
-  generation, and deleting a credential does not clear its material (the
-  delete is logical, D-43), so nothing can run to remove those rows. A
-  recovery command that destroys unreadable material, after which owners
-  re-enter their keys, is not shipped.
+- **If a KEK is lost anyway, restore it from that backup first.** Until
+  then, every web and scheduler replica refuses to start while a row still
+  holds material under the lost generation. Deleting a credential does not
+  clear its material (the delete is logical, D-43).
+- **Only when no backup can be restored**, record the loss (*KEK-loss
+  recovery (T34b)* above). This loses every key under the generation:
+  1. Stop every gateway and scheduler process. The command refuses while a
+     scheduler lease is live; a killed scheduler's lease runs out within a
+     minute.
+  2. From `ai-migrate`'s environment (the schema-owner role, the remaining
+     KEK files), run
+     `python -m ai_gateway.credentials material-lost --kek-generation <v>
+     --confirm <AI_DEPLOYMENT_ID> --dry-run`. The generation label is the
+     one the start-up refusal names. Check the counts.
+  3. Run it again without `--dry-run`. It prints the versions lost, the
+     credentials affected and made `reprovision_required`, and the
+     artifacts parked.
+  4. Start the gateway and the scheduler. Each owner of a
+     `reprovision_required` credential re-enters the key with `:rotate`.
+     The operator closes each parked provider file with
+     `python -m ai_gateway.execution remote-artifact accept-residual`, after
+     checking the provider's console.
 - With `vault_transit` the same holds for the transit key inside Vault: its
   loss, or a Vault restore that lost versions, loses the credentials it
-  wrapped.
+  wrapped. Replicas still start, because a transit replica cannot tell
+  which versions Vault holds, but every resolution of a lost version
+  answers `credential_unavailable`. Record the loss with
+  `--transit-version <n>`, run where the gateway's Vault AppRole files are
+  mounted: the command verifies the loss by probing Vault and trying to
+  decrypt the version's rows, and refuses while Vault is unreachable.
 - The `vault` KV backend has no KEK. Its secrets are exactly as recoverable
   as Vault's storage, so back Vault up separately from `ai_db`, under
   different access. A Vault restore older than `ai_db` loses the versions
