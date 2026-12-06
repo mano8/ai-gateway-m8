@@ -10,8 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `fastapi-m8` floor `>=4.6.0` → `>=4.6.2`; the lock moves narrowly to
   `fastapi-m8` 4.6.2 and `auth-sdk-m8` 3.2.3 (licence metadata and
-  release-SBOM fixes, no API or env change). `SCAFFOLD.md`'s platform pin
-  catches up.
+  release-SBOM fixes, no API or env change). The four compose stacks
+  (`encrypted_db_m8`, `postgres_m8`, `vault_kv_m8`, `vault_transit_m8`) pin
+  `tepochtli/fa-auth-m8:2.2.5` (published and read back 2026-12-06).
+  `SCAFFOLD.md`'s platform pin catches up.
 - The OCR digests are the `ai-sdk-m8` C-01 definitions (`T14a`):
   `execution.ocr.options_hash` is `ocr_options_hash`, and
   `execution.receipts.result_sha256` calls `ocr_result_sha256`. The
