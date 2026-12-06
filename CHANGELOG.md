@@ -44,6 +44,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unchanged: a new test pins both to the SDK's shipped known-answer vectors.
 - Requires `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`. The hash lock moves
   `ai-sdk-m8` from 0.2.0 to 0.3.0 alone.
+- The hash lock moves `ai-sdk-m8` 0.3.0 → 0.3.1 alone (release-SBOM fix,
+  no API change); the `>=0.3.0` floor stays.
 
 ### Documentation
 
