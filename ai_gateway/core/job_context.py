@@ -32,6 +32,8 @@ from typing import Final
 
 import sqlalchemy as sa
 from prometheus_client import Counter
+
+from fastapi_m8 import REGISTRY
 from ai_sdk_m8.jobcontext import JobContextError, JobContextPayload, verify
 from ai_sdk_m8.schemas import AiErrorCode, Capability
 from sqlalchemy import Connection, Engine
@@ -165,7 +167,10 @@ class JobContextVerifier:
 #: ``ai_job_contexts_total{event}`` (C-13): ``redeemed``, ``replayed``,
 #: ``expired`` (counted in the redeeming transaction) and ``swept``.
 JOB_CONTEXTS = Counter(
-    "ai_job_contexts", "Job-context redemptions and sweeps", ["event"]
+    "ai_job_contexts",
+    "Job-context redemptions and sweeps",
+    ["event"],
+    registry=REGISTRY,
 )
 
 

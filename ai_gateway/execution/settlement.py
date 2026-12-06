@@ -41,6 +41,8 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from prometheus_client import Counter
+
+from fastapi_m8 import REGISTRY
 from ai_sdk_m8.schemas import AiErrorCode, IdentityAssurance, ProviderUsage
 from pydantic import JsonValue
 from sqlalchemy import Connection, Engine, RowMapping
@@ -68,7 +70,10 @@ _SYSTEM = Actor("system")
 
 #: ``ai_reservations_settled_total{outcome}`` (C-13): terminal transitions.
 RESERVATIONS_SETTLED = Counter(
-    "ai_reservations_settled", "Executions settled, by terminal status", ["outcome"]
+    "ai_reservations_settled",
+    "Executions settled, by terminal status",
+    ["outcome"],
+    registry=REGISTRY,
 )
 
 #: Rows one sweep transaction settles.

@@ -84,6 +84,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The hash lock moves `ai-sdk-m8` 0.3.0 → 0.3.1 alone (release-SBOM fix,
   no API change); the `>=0.3.0` floor stays.
 
+### Fixed
+
+- **The gateway's own metrics reach `/metrics`.** Every C-13 collector
+  (`ai_requests` through `ai_service_clients_rotating`, and
+  `ai_job_contexts`, `ai_reservations_settled`, `ai_remote_artifacts`) was
+  registered on prometheus_client's default registry, while `/metrics`
+  renders fastapi-m8's `REGISTRY`, so none was ever scraped. They now
+  register on `fastapi_m8.REGISTRY`, and `tests/test_metrics.py` requires
+  every allowlisted family in the rendered exposition. Found by the
+  security-tests-m8 live row `o08` (T34c).
+
 ### Documentation
 
 - `SECURITY.md`: an *Installation copies: `clone-init` (T34d)* control

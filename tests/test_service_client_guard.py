@@ -24,7 +24,6 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from packaging.requirements import Requirement
 from packaging.version import Version
-from prometheus_client import REGISTRY
 
 from ai_gateway import main
 from ai_gateway.core.service_clients import execute_scope, parse_service_clients
@@ -33,6 +32,7 @@ from conftest import bearer
 from fastapi_m8 import (
     INTERNAL_CLIENT_HEADER,
     INTERNAL_TOKEN_HEADER,
+    REGISTRY,
     ConsumerCredential,
     build_service_client_guard,
 )

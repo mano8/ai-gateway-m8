@@ -19,7 +19,6 @@ import pytest
 from ai_sdk_m8.schemas import AiErrorCode, Capability, DataClass, ProviderUsage
 from ai_sdk_m8.schemas.management import ProviderType
 from ai_sdk_m8.schemas import ProviderBoundary
-from prometheus_client import REGISTRY
 from prometheus_client.parser import text_string_to_metric_families
 
 from ai_gateway.core import metrics
@@ -39,7 +38,7 @@ from execution_world import (
     service,
     world,
 )
-from fastapi_m8 import render_metrics
+from fastapi_m8 import REGISTRY, render_metrics
 
 pytestmark = pytest.mark.usefixtures("clean_db")
 
@@ -267,11 +266,14 @@ def test_the_exposition_carries_only_allowlisted_families_and_labels() -> None:
     for family in text_string_to_metric_families(text):
         if not family.name.startswith("ai_"):
             continue
-        assert family.name in allowed, f"unlisted metric family {family.name}"
-        seen.add(family.name)
+        # A counter's or histogram's ``_created`` series parses as its own
+        # family; it carries the parent's labels.
+        name = _SUFFIX.sub("", family.name)
+        assert name in allowed, f"unlisted metric family {family.name}"
+        seen.add(name)
         for s in family.samples:
             labels = set(s.labels) - {"le"}
-            assert labels <= allowed[family.name], (family.name, labels)
+            assert labels <= allowed[name], (family.name, labels)
     # Every C-13 collector is registered (it renders even with no sample).
     registered = {
         _SUFFIX.sub("", name)
@@ -280,3 +282,7 @@ def test_the_exposition_carries_only_allowlisted_families_and_labels() -> None:
     }
     assert registered <= set(allowed)
     assert set(allowed) <= registered | {"ai_requests", "ai_request_duration_seconds"}
+    # ...and every one reaches the scrape: /metrics renders fastapi-m8's
+    # registry, so a collector left on prometheus_client's default registry
+    # is never served.
+    assert set(allowed) <= seen, sorted(set(allowed) - seen)
