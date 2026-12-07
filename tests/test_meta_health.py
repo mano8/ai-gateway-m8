@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -230,6 +233,40 @@ def test_request_ids_are_opaque_and_unique() -> None:
     ids = {new_request_id() for _ in range(100)}
     assert len(ids) == 100
     assert all(len(i) == 22 for i in ids)
+
+
+# --- run-mode ----------------------------------------------------------------
+
+
+def test_the_web_app_refuses_the_scheduler_run_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AI_RUN_MODE", "scheduler")
+    scheduler = Settings(_env_file=None)  # type: ignore[call-arg]
+    with pytest.raises(main.RunModeError, match="AI_RUN_MODE=scheduler"):
+        main.build_app(scheduler)
+
+
+def test_a_web_start_in_the_scheduler_run_mode_exits_non_zero() -> None:
+    """What ``uvicorn ai_gateway.main:app`` does first: import the module."""
+    env = dict(os.environ)
+    env.update(
+        AI_RUN_MODE="scheduler",
+        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
+    )
+    launcher = (
+        "import auth_sdk_m8.utils.paths as p; p.find_dotenv = lambda *a, **k: ''; "
+        "import ai_gateway.main"
+    )
+    result = subprocess.run(  # nosec B603
+        [sys.executable, "-c", launcher],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "RunModeError: AI_RUN_MODE=scheduler" in result.stderr
 
 
 # --- docs gating -------------------------------------------------------------

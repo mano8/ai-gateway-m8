@@ -91,6 +91,12 @@ services:
 
   m8_db:
     image: postgres:18.4-alpine
+    # The image's postgres uid from the first instruction: its entrypoint then
+    # has no ownership to fix and no uid to switch to, so no capability is
+    # needed. data_net carries plain PostgreSQL: none may hold NET_RAW.
+    user: "70:70"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets: [postgres_password]
@@ -133,6 +139,11 @@ services:
 
   redis_cache:
     image: redis:8.8.0-alpine
+    # The uid that owns the redis_password secret; the shell command below
+    # needs no capability.
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command:
       - sh
       - -ec
