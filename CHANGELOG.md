@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - **The release verifies its own signature and provenance** (`T34f`):
@@ -15,7 +17,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   workflow) on that digest. Only then are the release tags added, and each
   is read back as that digest. A failed verification fails the release.
   A repository test holds the order and the pinned identity.
-
 - **External provider destination allowlist** (`T34e`, the §12 decision
   R-3): `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`, a comma list of literal
   lower-case host names (two labels or more; no address, port or wildcard),
@@ -36,7 +37,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   logger. The four compose stacks list `api.example.com`, the security
   suite's documentation-domain provider. `vault_prod_template` sets `none`.
   No schema change.
-
 - **Installation copies** (`T34d`): `python -m ai_gateway.installation
   clone-init --confirm-source <recorded id> --source-receipt-kid <kid|none>
   [--dry-run]`, run as the schema owner on a copied `ai_db` configured with
@@ -55,7 +55,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stay inside the new id's namespace and file prefix. Prestart and the web
   start-up then refuse a clone configured with its source's KEK or receipt
   `kid`. No schema change.
-
 - **Service-client secret overlap** (`T34c`): an `AI_SERVICE_CLIENTS`
   client's `secret` is one `sha256$<salt>$<digest>` encoding, or, during a
   rotation, a list of two (the old and the new); either secret
@@ -66,7 +65,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   overlap runbook, with no `401` window; a secret that may have leaked is
   still replaced outright. `.env.example` and the stack templates document
   the list form.
-
 - **KEK-loss recovery** (`T34b`): `python -m ai_gateway.credentials
   material-lost (--kek-generation <v> | --transit-version <n>) --confirm
   <AI_DEPLOYMENT_ID> [--dry-run]`, run from `ai-migrate`'s environment with
@@ -79,85 +77,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   parked, a lost current version makes its credential
   `reprovision_required`, and the `credential_material_lost` alert fires.
   The command prints counts only and is idempotent. No schema change.
-
-### Changed
-
-- `fastapi-m8` floor `>=4.6.2` → `>=4.7.0`; the lock moves narrowly to
-  `fastapi-m8` 4.7.0 and `auth-sdk-m8` 3.3.0, the releases that hold two
-  digests per client id (`MAX_DIGESTS_PER_CLIENT`). No env key added or
-  removed. The four compose stacks pin `tepochtli/fa-auth-m8:2.3.0`
-  (published and read back 2026-12-06), and their `auth.env.example`
-  documents the issuer's own two-secret rotation of `PRIVATE_API_CONSUMERS`.
-
-- Versions whose material is lost are ignored by the start-up coverage
-  check, `generations` and `rewrap`, so the replicas start once the loss is
-  recorded. The material-loss transition moved to
-  `credentials/material_loss.py`, shared by the `vault` KV reconciler and
-  the new command; the reconciler's behaviour is unchanged.
-
-- `fastapi-m8` floor `>=4.6.0` → `>=4.6.2`; the lock moves narrowly to
-  `fastapi-m8` 4.6.2 and `auth-sdk-m8` 3.2.3 (licence metadata and
-  release-SBOM fixes, no API or env change). The four compose stacks
-  (`encrypted_db_m8`, `postgres_m8`, `vault_kv_m8`, `vault_transit_m8`) pin
-  `tepochtli/fa-auth-m8:2.2.5` (published and read back 2026-12-06).
-  `SCAFFOLD.md`'s platform pin catches up.
-- The OCR digests are the `ai-sdk-m8` C-01 definitions (`T14a`):
-  `execution.ocr.options_hash` is `ocr_options_hash`, and
-  `execution.receipts.result_sha256` calls `ocr_result_sha256`. The
-  gateway's own copies are gone, so media-service and the media worker
-  recompute exactly what the gateway checks and signs. `receipts.jcs` is the
-  SDK's `canonicalize` under the 32-level response depth cap. The digests are
-  unchanged: a new test pins both to the SDK's shipped known-answer vectors.
-- Requires `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`. The hash lock moves
-  `ai-sdk-m8` from 0.2.0 to 0.3.0 alone.
-- The hash lock moves `ai-sdk-m8` 0.3.0 → 0.3.1 alone (release-SBOM fix,
-  no API change); the `>=0.3.0` floor stays.
-
-### Fixed
-
-- **The gateway's own metrics reach `/metrics`.** Every C-13 collector
-  (`ai_requests` through `ai_service_clients_rotating`, and
-  `ai_job_contexts`, `ai_reservations_settled`, `ai_remote_artifacts`) was
-  registered on prometheus_client's default registry, while `/metrics`
-  renders fastapi-m8's `REGISTRY`, so none was ever scraped. They now
-  register on `fastapi_m8.REGISTRY`, and `tests/test_metrics.py` requires
-  every allowlisted family in the rendered exposition. Found by the
-  security-tests-m8 live row `o08` (T34c).
-
-### Documentation
-
-- `SECURITY.md` (`T34e`): *Malicious superuser input* is restated. Adding a
-  destination now needs access to the deployment's configuration, not only
-  a session. *Server-side request forgery and outbound egress* states the
-  external host rule and what happens to a provider whose host was dropped.
-  *Logging, metrics and error disclosure* states the destination alerts.
-  Each cites its tests.
-
-- `SECURITY.md`: an *Installation copies: `clone-init` (T34d)* control
-  section with its tests. *Installation identity and copies* is the
-  `clone-init` runbook instead of "a copy that keeps running beside its
-  source is not supported". *Restore* states that `clone-init` is not a
-  restore.
-
-- `SECURITY.md`: a *KEK-loss recovery (T34b)* control section with its
-  tests. *KEK backup and loss* states the procedure instead of "no supported
-  recovery"; restoring the KEK backup stays the first remedy.
-- `SECURITY.md` (`T34`, `doctools-m8` amendment A2 as revised and its `T42`
-  decisions): the D-47 section states that broker-declared values reach the
-  sandbox only as non-authoritative `params`, that the receipt never enters
-  the sandbox, that a final envelope's `ocr_execution` equals the receipt's
-  four signed fields, and how the expected `ocr_options_hash` is recomputed
-  outside the gateway. The D-25 section adds children at `RLIMIT_CORE` 1 and
-  its residual, the pinned seccomp programs verified by digest at load, the
-  attempt-uid range lock and `kill_reason`.
-- `SECURITY.md` *Live proofs*: the `security-tests-m8` suite's
-  `vault_kv_m8` run (2026-12-05, 90 rows), its `k01` row and `x01`'s KV
-  extension; `vault_kv_m8` is no longer listed as not run live.
-
-## [0.2.0] - 2026-12-03
-
-### Added
-
+  Versions whose material is lost are ignored by the start-up coverage
+  check, `generations` and `rewrap`, so the replicas start once the loss
+  is recorded. The command and the `vault` KV reconciler share one
+  material-loss transition (`credentials/material_loss.py`).
 - The `vault` KV credential backend (`T24`, C-05, C-06, D-43):
   `AI_CREDENTIAL_STORAGE_BACKEND=vault` is served.
   - **Storage.** One Vault KV v2 path per credential version,
@@ -212,6 +135,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     PostgreSQL, the issuer as one `PRIVATE_API_CONSUMERS` row, and a Traefik
     front. Traefik blocks the execution, internal and diagnostic prefixes and
     strips the internal headers.
+  - **The issuer.** Every stack pins `tepochtli/fa-auth-m8:2.3.0`, and its
+    `auth.env.example` documents the issuer's own two-secret rotation of
+    `PRIVATE_API_CONSUMERS`.
   - **`init.sh`.** It generates every missing secret once, inside the gateway
     image, with no network: `AI_DEPLOYMENT_ID` (never regenerated), the keys,
     the receipt seed, the test issuer, the service clients, the database roles'
@@ -451,6 +377,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   carried.
 - The signed OCR receipt (`m8.ai.ocr-receipt.v1`) on every `ok` OCR
   execution, over `SHA-256(JCS(OcrResult))`.
+- The OCR digests are the `ai-sdk-m8` C-01 definitions (`T14a`):
+  `execution.ocr.options_hash` is `ocr_options_hash`, and
+  `execution.receipts.result_sha256` calls `ocr_result_sha256`, so
+  media-service and the media worker recompute exactly what the gateway
+  checks and signs. `receipts.jcs` is the SDK's `canonicalize` under the
+  32-level response depth cap. A test pins both digests to the SDK's
+  shipped known-answer vectors.
 - D-43 remote artifacts: the upload intent committed with
   `first_byte_sent_at` before the first upload byte, the remote id recorded
   before use, deletion in the adapter's `finally`, and the scheduler's
@@ -476,11 +409,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Requires `fastapi-m8>=4.6.0` and `ai-sdk-m8[jobcontext]>=0.2.0`. The
-  production lock pins `fastapi-m8` 4.6.0, `auth-sdk-m8` 3.2.1 and
-  `ai-sdk-m8[jobcontext]` 0.2.0; no other pin moved. Tests cover
-  `fastapi-m8`'s service-client guard over the gateway's `AI_SERVICE_CLIENTS`
-  registry, and check that the lock satisfies both floors.
+- Requires `fastapi-m8>=4.7.0,<5.0.0` and
+  `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`. The production lock pins
+  `fastapi-m8` 4.7.0, `auth-sdk-m8` 3.3.0 and `ai-sdk-m8[jobcontext]` 0.3.1.
+  `auth-sdk-m8` 3.3.0 holds up to two digests per client id
+  (`MAX_DIGESTS_PER_CLIENT`), which the service-client secret overlap
+  needs. Tests cover `fastapi-m8`'s service-client guard over the gateway's
+  `AI_SERVICE_CLIENTS` registry, and check that the lock satisfies both
+  floors. `SCAFFOLD.md`'s platform pin follows.
 - The test suite runs against PostgreSQL (CI starts a service container).
 - Execution routes live under `v1/execute`, the `ai-sdk-m8` route table's
   prefix. The test environment registers real service clients and issuer
@@ -521,6 +457,48 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `auth_files=VaultAuthFiles(...)`, `ExecutionService` takes
   `rules=ExecutionRules(...)` and `ocr=OcrIdentity(...)`, and
   `ProviderHttpClient.request` takes `content=RequestContent(...)`.
+
+### Fixed
+
+- **The gateway's own metrics reach `/metrics`.** Every C-13 collector
+  (`ai_requests` through `ai_service_clients_rotating`, and
+  `ai_job_contexts`, `ai_reservations_settled`, `ai_remote_artifacts`) was
+  registered on prometheus_client's default registry, while `/metrics`
+  renders fastapi-m8's `REGISTRY`, so none was ever scraped. They now
+  register on `fastapi_m8.REGISTRY`, and `tests/test_metrics.py` requires
+  every allowlisted family in the rendered exposition. Found by the
+  security-tests-m8 live row `o08` (T34c).
+
+### Documentation
+
+- `SECURITY.md` (`T34e`): *Malicious superuser input* is restated. Adding a
+  destination now needs access to the deployment's configuration, not only
+  a session. *Server-side request forgery and outbound egress* states the
+  external host rule and what happens to a provider whose host was dropped.
+  *Logging, metrics and error disclosure* states the destination alerts.
+  Each cites its tests.
+- `SECURITY.md`: an *Installation copies: `clone-init` (T34d)* control
+  section with its tests. *Installation identity and copies* is the
+  `clone-init` runbook instead of "a copy that keeps running beside its
+  source is not supported". *Restore* states that `clone-init` is not a
+  restore.
+- `SECURITY.md`: a *KEK-loss recovery (T34b)* control section with its
+  tests. *KEK backup and loss* states the procedure instead of "no supported
+  recovery"; restoring the KEK backup stays the first remedy.
+- `SECURITY.md` (`T34`, `doctools-m8` amendment A2 as revised and its `T42`
+  decisions): the D-47 section states that broker-declared values reach the
+  sandbox only as non-authoritative `params`, that the receipt never enters
+  the sandbox, that a final envelope's `ocr_execution` equals the receipt's
+  four signed fields, and how the expected `ocr_options_hash` is recomputed
+  outside the gateway. The D-25 section adds children at `RLIMIT_CORE` 1 and
+  its residual, the pinned seccomp programs verified by digest at load, the
+  attempt-uid range lock and `kill_reason`.
+- `SECURITY.md` *Live proofs*: the `security-tests-m8` suite's
+  `vault_kv_m8` run (2026-12-05, 90 rows), its `k01` row and `x01`'s KV
+  extension; `vault_kv_m8` is no longer listed as not run live.
+- `SECURITY.md` *Live proofs*: the release-candidate run on the four stacks
+  (2026-12-07), and the `o01`–`o08`, `d07` and `d08` rows in the section map.
+  `postgres_m8` is no longer listed as not run live.
 
 ## [0.1.0] - 2026-10-18
 
