@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Migration `0002_execution_resolution_frozen`** (`T35a`): the
+  `ai_execution_transition` trigger now also refuses a change to
+  `resolved_credential_id`, `resolved_profile_id`, `execution_identity` and
+  `embedding_space_id` once set, and to `data_class` from `pending` on (the
+  OCR `spooled → pending` CAS still records the dispatch context's class).
+  Before, only the code kept them; the runtime role could rewrite them. A
+  `CREATE OR REPLACE FUNCTION` only, with no table or data change: a `0.2.0`
+  database upgrades in place through `ai-migrate`, and the downgrade restores
+  the `0001_initial` body.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
