@@ -17,7 +17,7 @@ import logging
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
@@ -32,6 +32,7 @@ from ai_gateway.core.config import settings
 from ai_gateway.core.metrics import CREDENTIAL_MATERIAL_LOST, VAULT_ORPHAN_PATHS
 from ai_gateway.credentials.kek import KekError
 from ai_gateway.credentials.kv import VaultKvCredentialStore
+from ai_gateway.credentials.kv_orphans import OrphanCleaner
 from ai_gateway.credentials.kv_reconcile import KvReconciler, ScanResult
 from ai_gateway.credentials.store import ResolvedSecret
 from ai_gateway.db_models.artifacts import ai_provider_remote_artifact
@@ -121,7 +122,7 @@ def no_restore() -> Iterator[None]:
 
 def reconciler(
     store: VaultKvCredentialStore,
-    cleaner: Cleaner | None = None,
+    cleaner: OrphanCleaner | None = None,
     grace: int = GRACE,
 ) -> KvReconciler:
     return KvReconciler(deps.db_engine, store, grace_seconds=grace, cleaner=cleaner)
@@ -552,7 +553,7 @@ def test_an_orphan_of_an_unknown_provider_or_identity_is_manual(
     path = store.path(identity.credential_id, 1)
     payload = dict(stub.paths[path])
     cleaner = Cleaner()
-    cases = [
+    cases: list[dict[str, Any]] = [
         {"provider_id": "not-a-uuid"},
         {"provider_id": str(uuid.uuid4())},
         {"endpoint_fingerprint": "0" * 64},
@@ -785,7 +786,7 @@ def test_the_credentials_job_recovers_reconciles_and_destroys(
     jobs = {job.name: job for job in build_jobs(ctx)}
     lease = LeaseKeeper(deps.db_engine, "kv-test").hold("credentials")
     assert lease is not None
-    summary = asyncio.run(jobs["credentials"].run(lease))
+    summary = cast(dict[str, Any], asyncio.run(jobs["credentials"].run(lease)))
     assert summary["recovered"] == 1 and summary["destroyed"] == 1
     assert summary["paths_deleted"] == 1
     assert summary["scan"]["complete"] is True
@@ -819,7 +820,7 @@ def test_a_vault_restore_completes_only_after_a_scan_begun_past_quiescence(
     job = {j.name: j for j in build_jobs(ctx)}["restore"]
     lease = LeaseKeeper(deps.db_engine, "kv-restore").hold("restore")
     assert lease is not None
-    first = asyncio.run(job.run(lease))
+    first = cast(dict[str, Any], asyncio.run(job.run(lease)))
     assert first["vault_scan"]["complete"] is True
     assert "external_reconciliation" not in first  # the scan began before quiescence
     assert (
@@ -829,7 +830,7 @@ def test_a_vault_restore_completes_only_after_a_scan_begun_past_quiescence(
     as_superuser(
         sa.update(_R).values(vault_quiescent_after=sa.func.now() - timedelta(seconds=1))
     )
-    second = asyncio.run(job.run(lease))
+    second = cast(dict[str, Any], asyncio.run(job.run(lease)))
     assert second["external_reconciliation"]["storage_backend"] == "vault"
     assert "vault_scan_started_at" in second["external_reconciliation"]
     assert "restore.vault_reconciled" in [row["action"] for row in admin_audit()]

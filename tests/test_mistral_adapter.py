@@ -690,7 +690,7 @@ def test_only_a_deletion_of_the_recorded_id_is_proof(
 
 def test_listings_keep_only_this_deployments_prefix_across_pages() -> None:
     prefix = f"m8ai-{DEPLOYMENT_ID}-"
-    entries = [
+    entries: list[Any] = [
         {"id": f"f{i}", "filename": f"{prefix}{i}" if i % 3 == 0 else f"tenant-{i}.pdf"}
         for i in range(150)
     ]
@@ -835,7 +835,12 @@ def test_a_recorded_progress_is_not_recorded_twice() -> None:
     progress = ExecutionProgress(deps.db_engine, uuid.uuid4())
     progress.recorded = True
     calls: list[int] = []
-    run(progress.record_with(lambda: bool(calls.append(1)), once=True))
+
+    def record() -> bool:
+        calls.append(1)
+        return False
+
+    run(progress.record_with(record, once=True))
     assert calls == []
 
 

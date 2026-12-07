@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from ai_sdk_m8.schemas import Capability
+from ai_sdk_m8.schemas import Capability, DataClass
 from ai_sdk_m8.signed import derive_kid, encode_public_key, public_key_from_seed
 from pydantic import ValidationError
 
@@ -195,8 +195,8 @@ def test_vault_transit_needs_address_auth_mount_and_key(build: Build) -> None:
     base |= {"AI_VAULT_ADDR": "https://vault:8200", "AI_VAULT_AUTH_METHOD": "approle"}
     refused(build, "AI_VAULT_ROLE_ID_FILE, AI_VAULT_SECRET_ID_FILE", **base)
     base |= {
-        "AI_VAULT_ROLE_ID_FILE": write_key_file("role-id", b"role-1"),
-        "AI_VAULT_SECRET_ID_FILE": write_key_file("secret-id", b"secret-1"),
+        "AI_VAULT_ROLE_ID_FILE": str(write_key_file("role-id", b"role-1")),
+        "AI_VAULT_SECRET_ID_FILE": str(write_key_file("secret-id", b"secret-1")),
     }
     assert build(**base).kek is None
 
@@ -409,8 +409,7 @@ def test_data_class_policy_default_and_explicit_widening(build: Build) -> None:
     assert len(default.sha256()) == 64
 
 
-def _internal_platform() -> tuple[object, Destination]:
-    from ai_sdk_m8.schemas import DataClass
+def _internal_platform() -> tuple[DataClass, Destination]:
 
     return DataClass.INTERNAL, Destination.EXTERNAL_PLATFORM
 

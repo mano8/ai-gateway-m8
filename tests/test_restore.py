@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
@@ -374,7 +374,7 @@ def test_the_steps_run_in_order_and_ratification_waits_for_all_three(
         "spool_released": 1,
         "spool_orphans_removed": 0,
     }
-    report = done["security_report"]
+    report = cast(dict[str, Any], done["security_report"])
     assert report["providers_disabled"] == 1
     assert report["credentials_reconfirm_required"] == 1
     assert capacity() == 0
@@ -398,7 +398,8 @@ def test_the_steps_run_in_order_and_ratification_waits_for_all_three(
     assert restore.ratify(deps.db_engine, p, restore.Actor("operator"), "ok") is None
     row = state()
     assert row["ratified_at"] is not None and row["ratified_by"] == "operator"
-    assert restore_state.read_highwater(spool) < 999999  # re-baselined
+    highwater = restore_state.read_highwater(spool)
+    assert highwater is not None and highwater < 999999  # re-baselined
     assert actions()[-1] == "restore.ratify"
     events = (spool / ".state" / "restore-events").read_text().splitlines()
     assert [json.loads(e)["event"] for e in events] == [

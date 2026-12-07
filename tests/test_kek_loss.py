@@ -172,6 +172,7 @@ def _refusals_change_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     with deps.db_engine.begin() as c:
         c.execute(sa.update(ai_scheduler_lease).values(lease_until=sa.func.now()))
     covered = deps.credential_store.kek_version
+    assert covered is not None
     assert cli.main(["material-lost", "--kek-generation", covered, *confirm()]) == 1
     assert cli.main(["material-lost", "--kek-generation", "kek-none", *confirm()]) == 1
     assert capsys.readouterr().out == ""

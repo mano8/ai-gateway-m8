@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 from ai_sdk_m8.signed import (
     Domain,
@@ -21,7 +22,7 @@ from conftest import MEDIA_SERVICE, TEST_ENV, ServiceIdentity
 AUDIENCE = f"ai-gateway/{TEST_ENV['AI_DEPLOYMENT_ID']}"
 
 #: OCR input claims that satisfy the closed model for ``capability = ocr``.
-OCR_SPOOL_CLAIMS: dict[str, object] = {
+OCR_SPOOL_CLAIMS: dict[str, Any] = {
     "capability": "ocr",
     "phase": "spool",
     "input_sha256": "b" * 64,
@@ -34,7 +35,7 @@ def claims(
     issuer: ServiceIdentity = MEDIA_SERVICE,
     *,
     seed: bytes | None = None,
-    **overrides: object,
+    **overrides: Any,
 ) -> dict[str, object]:
     """A valid embedding context of ``issuer``; an override of ``None`` drops it."""
     now = int(time.time())
@@ -67,7 +68,7 @@ def mint(
     *,
     seed: bytes | None = None,
     domain: Domain = Domain.JOB_CONTEXT,
-    **overrides: object,
+    **overrides: Any,
 ) -> str:
     """Sign :func:`claims` under ``domain`` with ``seed`` (default: the issuer's)."""
     key = seed or issuer.seed

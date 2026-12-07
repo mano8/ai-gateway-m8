@@ -592,10 +592,10 @@ def test_a_deletion_with_no_adapter_or_no_material_is_retried() -> None:
         due()
         lost = ArtifactScheduler(
             deps.db_engine,
-            NoMaterial(),
+            NoMaterial(),  # type: ignore[arg-type]
             factory,
             {ProviderType.MISTRAL: ADAPTER},
-            POLICY,  # type: ignore[arg-type]
+            POLICY,
         )
         assert await lost.delete_pending() == []
         return first

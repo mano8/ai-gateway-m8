@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from typing import Any
 import time
 import uuid
 from collections.abc import Iterator
@@ -384,7 +385,7 @@ def signature_checks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return calls
 
 
-def _canonical(**overrides: object) -> bytes:
+def _canonical(**overrides: Any) -> bytes:
     return canonicalize(claims(**overrides))
 
 

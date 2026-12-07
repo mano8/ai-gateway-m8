@@ -405,7 +405,7 @@ def test_the_probe_lists_the_models() -> None:
         )
 
     async def probe() -> None:
-        async with factory.client(ProviderEndpoint.from_row(row)) as http:
+        async with factory.client(ProviderEndpoint.from_row(dict(row))) as http:
             await ADAPTER.probe(http, ResolvedSecret(b"sk-probe"), Deadline.after(5))
 
     run(probe())
