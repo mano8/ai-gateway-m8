@@ -1159,7 +1159,8 @@ collector is labelled with a user, tenant, client, filename, query, model
 input or key material; `tests/test_metrics.py` fails on any metric family or
 label not named in the allowlist and asserts a canary absent from the
 exposition. Every execution settlement also logs one structured line (ids,
-units, status, error class) on `ai_gateway.audit`. `ai_breaker_state` is the
+units, status, error class, and `auth_failure` when the provider refused the
+key) on `ai_gateway.audit`. `ai_breaker_state` is the
 last state a request observed in the process, not a cross-replica value.
 
 Errors are typed: an unrecognised exception is answered without its
@@ -1444,7 +1445,19 @@ only while the probed version is still current, so a rotation during the
 probe is never charged with the old key's failures. No header, body or
 secret is logged, returned or audited.
 
+An execution's `401`/`403` is a trace, not a state change (`T35b`). It marks
+the `execution` audit line `auth_failure: true` and, for a credentialed call,
+increments `ai_credential_auth_failures{provider_type,scope_type}`. It moves
+neither `auth_failure_count` nor the status: otherwise a request a provider
+answers `403` could make a shared platform key `invalid` in three calls,
+recoverable only by rotation. Alert on the counter; the operator's next step
+is `:validate`.
+
 Tests:
+`test_metrics.py::test_a_refused_key_is_traced_without_touching_the_credential`,
+`test_metrics.py::test_a_refused_key_is_counted_by_the_scope_that_owns_it`,
+`test_metrics.py::test_every_refused_key_series_is_exported_before_its_first_refusal`,
+`test_metrics.py::test_a_keyless_provider_refusal_marks_the_line_and_counts_no_credential`,
 `test_credential_validation.py::test_three_consecutive_auth_failures_make_a_key_invalid`,
 `test_credential_validation.py::test_ten_timeouts_leave_a_key_active`,
 `test_credential_validation.py::test_a_store_outage_is_inconclusive`,

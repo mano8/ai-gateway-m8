@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A refused provider key is visible** (`T35b`): an execution answered
+  `401` or `403` now carries `auth_failure: true` on its `execution` audit
+  line, and a credentialed one increments
+  `ai_credential_auth_failures_total{provider_type,scope_type}`. Alert on it,
+  then run `:validate` (README, *Refused provider keys*). No credential state
+  changes: `auth_failure_count` still moves only on `:validate`. No schema
+  change.
+
 ### Changed
 
 - **Migration `0002_execution_resolution_frozen`** (`T35a`): the
