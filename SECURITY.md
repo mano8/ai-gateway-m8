@@ -363,7 +363,9 @@ A passed provider-side expiry is defense in depth, never proof.
 
 **Live proofs.** Beyond the tests cited in each section, `security-tests-m8`
 (`run --target ai-gateway`, plan step `T88`) checks these controls against
-a running stack. The suite is unreleased (0.8.0). On 2026-10-25, at
+a running stack. Its rows up to `o08` are released in `security-tests-m8`
+0.8.0; the `T34e` rows (`d02` as reworked, `d07`, `d08`) are merged on its
+`main` and not yet released. On 2026-10-25, at
 commit `1b92fb7`, it passed in full on `vault_transit_m8`. On
 `encrypted_db_m8` every other row passed, and the restore row passed once
 its own setup was corrected. On 2026-12-05, after `T24` was merged, it
