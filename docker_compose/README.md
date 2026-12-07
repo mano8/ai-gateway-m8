@@ -135,6 +135,15 @@ socket. Its configuration is in [`shared/traefik/`](shared/traefik/).
 - **`api`** is unfiltered. It is published on `127.0.0.1:${API_PORT:-18080}`
   only. It stands in for callers on `app_net`, such as a co-located service or
   the live suite. Never bind it to a LAN address.
+- **Client IP.** Traefik holds the fixed address `10.249.0.2` on `app_net`
+  (subnet `10.249.0.0/24`, outside Docker's default address pools), and every
+  other container gets one from `10.249.0.128/25`. Each `auth.env` sets
+  `TRUSTED_PROXY_IPS=10.249.0.2/32`, so the issuer reads `X-Forwarded-For`
+  only from Traefik and no sibling container can choose its own client IP for
+  a fresh per-IP login budget. Without the line, the issuer's default
+  (`172.16.0.0/12`) does not include Traefik, and every client shares
+  Traefik's address. If a host already uses the subnet, change it in
+  `docker-compose.yml` and `auth.env` together.
 
 The production stacks answer on their `DOMAIN` (`ai-gateway.lan`): resolve
 that name to the host. Clients trust `secrets/stack_ca.pem`. To expose the

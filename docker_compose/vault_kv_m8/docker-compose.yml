@@ -80,7 +80,13 @@ services:
       perms-init:
         condition: service_completed_successfully
     restart: unless-stopped
-    networks: [edge_net, app_net]
+    networks:
+      edge_net: {}
+      app_net:
+        # Fixed address: the auth service trusts X-Forwarded-For only from
+        # this peer (TRUSTED_PROXY_IPS=10.249.0.2/32 in auth.env), so no
+        # sibling container can choose its own client IP.
+        ipv4_address: 10.249.0.2
 
   m8_db:
     image: postgres:18.4-alpine
@@ -210,7 +216,7 @@ services:
   # The issuer (fa-auth-m8): users, JWKS, revocation and the event stream.
   # Stack configuration only: the gateway is one PRIVATE_API_CONSUMERS row.
   auth_user_service:
-    image: tepochtli/fa-auth-m8:2.3.0
+    image: tepochtli/fa-auth-m8:2.4.0
     env_file: [./auth.env]
     configs:
       - source: environment_only_dotenv
@@ -412,6 +418,15 @@ networks:
   edge_net: {}
   app_net:
     internal: true
+    # A fixed subnet, so Traefik keeps the address auth.env trusts. It is outside
+    # Docker's default address pools; if a host already uses it, change it here
+    # and TRUSTED_PROXY_IPS in auth.env together.
+    ipam:
+      config:
+        - subnet: 10.249.0.0/24
+          # Dynamic addresses come from 10.249.0.128/25 only, so the pinned
+          # Traefik address (10.249.0.2) is never handed to another container.
+          ip_range: 10.249.0.128/25
   data_net:
     internal: true
   ai_net:
