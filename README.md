@@ -1,11 +1,10 @@
 # ai-gateway-m8
 
 [![CI/CD](https://github.com/mano8/ai-gateway-m8/actions/workflows/CI.yaml/badge.svg?branch=main)](https://github.com/mano8/ai-gateway-m8/actions/workflows/CI.yaml)
-[![PyPI version](https://img.shields.io/pypi/v/ai-gateway-m8)](https://pypi.org/project/ai-gateway-m8/)
-[![Python](https://img.shields.io/pypi/pyversions/ai-gateway-m8)](https://pypi.org/project/ai-gateway-m8/)
-[![PyPI Downloads](https://static.pepy.tech/personalized-badge/ai-gateway-m8?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/ai-gateway-m8)
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/0cf1f6ddf0044bf0a51d0f8a5b8f6b5a)](https://app.codacy.com/gh/mano8/ai-gateway-m8/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![codecov](https://codecov.io/gh/mano8/ai-gateway-m8/graph/badge.svg?token=ID0IZ3B3AF)](https://codecov.io/gh/mano8/ai-gateway-m8)
+[![Docker Pulls](https://img.shields.io/docker/pulls/tepochtli/ai-gateway-m8)](https://hub.docker.com/r/tepochtli/ai-gateway-m8)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/mano8/ai-gateway-m8/blob/main/LICENSE)
 
 The AI provider gateway of the m8 stack. It is the only service that holds AI
 provider credentials: it enforces data-class policy, meters admission units,
