@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **The stacks trust only their own proxy** (the `fa-auth-m8` 2.4.0 cascade).
+  Traefik now has the fixed address `10.249.0.2` on `app_net` (subnet
+  `10.249.0.0/24`, dynamic addresses from `10.249.0.128/25`), and each
+  `auth.env.example` sets `TRUSTED_PROXY_IPS=10.249.0.2/32`. The issuer's
+  default, `172.16.0.0/12`, trusts every Docker bridge, so a sibling container
+  could forge `X-Forwarded-For` for a fresh per-IP login budget. An operator's
+  real `auth.env` needs the line: without it, the issuer does not trust
+  Traefik's new address and every client shares one login budget.
+
 ### Added
 
 - **A refused provider key is visible** (`T35b`): an execution answered
@@ -27,6 +38,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CREATE OR REPLACE FUNCTION` only, with no table or data change: a `0.2.0`
   database upgrades in place through `ai-migrate`, and the downgrade restores
   the `0001_initial` body.
+- **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.4.0` (the
+  account-security release, published and read back 2026-12-07).
+- **Env templates** (key names only): each `auth.env.example` now carries
+  every setting the `fa-auth-m8` templates document, the added ones
+  commented. Secrets appear only in their `<FIELD>_FILE` form, as the rest of
+  the file does. `ai_gateway/.env.example` and `postgres_m8/gateway.env.example`
+  gain the gateway settings the other templates already document
+  (`STRICT_PRODUCTION_MODE`, `ALLOWED_HOSTS`, `ALLOW_INTERNAL_HTTP`, and in the
+  package template `INTERNAL_CLIENT_ID`, `API_KEY_INTROSPECTION_ENABLED` and
+  `HEALTH_DETAIL_CREDENTIAL_FILE`), commented.
 
 ## [0.2.0] - 2026-12-07
 
