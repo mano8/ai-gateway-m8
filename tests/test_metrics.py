@@ -15,24 +15,34 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
+import httpx
 import pytest
+import sqlalchemy as sa
 from ai_sdk_m8.schemas import AiErrorCode, Capability, DataClass, ProviderUsage
-from ai_sdk_m8.schemas.management import ProviderType
+from ai_sdk_m8.schemas.management import ProviderType, ScopeType
 from ai_sdk_m8.schemas import ProviderBoundary
 from prometheus_client.parser import text_string_to_metric_families
 
 from ai_gateway.core import metrics
 from ai_gateway.core.errors import GatewayError
+from ai_gateway.db_models.credentials import ai_credential
 from ai_gateway.providers.base import EmbedOutput
 from ai_gateway.providers.breaker import Breakers, BreakerState
 from ai_gateway.providers.errors import ProviderFailure
+from ai_gateway.providers.http import ClientFactory
+from ai_gateway.providers.ollama import OllamaAdapter
+from ai_gateway.providers.openai_compatible import OpenAiCompatibleAdapter
 from execution_world import (
     OPEN,
     TENANT_A,
     USER_A,
     HookedStore,
     StubAdapter,
+    as_owner,
+    clients,
     embed_job,
+    make_binding,
+    make_credential,
     principal,
     run,
     service,
@@ -227,12 +237,7 @@ def test_every_settlement_is_one_structured_audit_line(
                 principal(w.profile_key), embed_job(w.profile_key)
             )
         )
-    lines = [
-        json.loads(r.getMessage().removeprefix("audit "))
-        for r in caplog.records
-        if '"trail": "execution"' in r.getMessage()
-    ]
-    (line,) = lines
+    (line,) = execution_lines(caplog)
     assert line["execution_id"] == str(done.execution.execution_id)
     assert line["status"] == "ok" and line["units"] == done.execution.units
     assert set(line) == {
@@ -243,6 +248,105 @@ def test_every_settlement_is_one_structured_audit_line(
         "units",
         "reservation_day",
     }
+
+
+def execution_lines(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    return [
+        json.loads(r.getMessage().removeprefix("audit "))
+        for r in caplog.records
+        if '"trail": "execution"' in r.getMessage()
+    ]
+
+
+def auth_failures(provider_type: str, scope_type: str) -> float:
+    return sample(
+        "ai_credential_auth_failures_total",
+        provider_type=provider_type,
+        scope_type=scope_type,
+    )
+
+
+def answering(status: int) -> ClientFactory:
+    """The real provider client, answered ``status`` by an in-process provider."""
+
+    async def reply(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, stream=httpx.ByteStream(b"{}"))
+
+    return clients(transport=lambda _endpoint: httpx.MockTransport(reply))
+
+
+def credential_state(credential_id: uuid.UUID | None) -> tuple[Any, ...]:
+    c = ai_credential.c
+    with as_owner() as connection:
+        row = connection.execute(
+            sa.select(
+                c.status, c.auth_failure_count, c.current_version, c.updated_at
+            ).where(c.id == credential_id)
+        ).one()
+    return tuple(row)
+
+
+@pytest.mark.parametrize(
+    ("status", "refused"),
+    [(401, True), (403, True), (404, False), (429, False), (500, False)],
+)
+def test_a_refused_key_is_traced_without_touching_the_credential(
+    status: int, refused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = world(boundary=ProviderBoundary.EXTERNAL)
+    before = credential_state(w.credential_id)
+    counted = auth_failures("openai_compatible", "global")
+    svc = service(OpenAiCompatibleAdapter(), factory=answering(status))  # type: ignore[arg-type]
+    ctx = principal(w.profile_key, data_class=DataClass.PUBLIC)
+    with caplog.at_level(logging.INFO, logger="ai_gateway.audit"):
+        with pytest.raises(GatewayError):
+            run(svc.run(ctx, embed_job(w.profile_key)))
+    assert auth_failures("openai_compatible", "global") - counted == int(refused)
+    (line,) = execution_lines(caplog)
+    assert line["status"] == "failed"
+    assert line.get("auth_failure") is (True if refused else None)
+    after = credential_state(w.credential_id)
+    # A 429 sets the cooldown, which stamps the row; nothing else writes it.
+    assert after[:3] == before[:3]
+    assert status == 429 or after == before
+
+
+def test_every_refused_key_series_is_exported_before_its_first_refusal() -> None:
+    for provider in ProviderType:
+        for scope in ScopeType:
+            labels = {"provider_type": provider.value, "scope_type": scope.value}
+            value = REGISTRY.get_sample_value(
+                "ai_credential_auth_failures_total", labels
+            )
+            assert value is not None, labels
+
+
+def test_a_refused_key_is_counted_by_the_scope_that_owns_it() -> None:
+    w = world(boundary=ProviderBoundary.EXTERNAL)
+    own = make_credential(w.provider_id, ScopeType.TENANT, tenant_id=TENANT_A)
+    make_binding(w.profile_id, w.model_id, own, ScopeType.TENANT, tenant_id=TENANT_A)
+    tenant = auth_failures("openai_compatible", "tenant")
+    platform = auth_failures("openai_compatible", "global")
+    svc = service(OpenAiCompatibleAdapter(), factory=answering(401))  # type: ignore[arg-type]
+    ctx = principal(w.profile_key, data_class=DataClass.PUBLIC, tenant_id=TENANT_A)
+    with pytest.raises(GatewayError):
+        run(svc.run(ctx, embed_job(w.profile_key)))
+    assert auth_failures("openai_compatible", "tenant") - tenant == 1
+    assert auth_failures("openai_compatible", "global") == platform
+
+
+def test_a_keyless_provider_refusal_marks_the_line_and_counts_no_credential(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    w = world()
+    counted = auth_failures("ollama", "global")
+    svc = service(OllamaAdapter(), factory=answering(403))  # type: ignore[arg-type]
+    with caplog.at_level(logging.INFO, logger="ai_gateway.audit"):
+        with pytest.raises(GatewayError):
+            run(svc.run(principal(w.profile_key), embed_job(w.profile_key)))
+    (line,) = execution_lines(caplog)
+    assert line["auth_failure"] is True
+    assert auth_failures("ollama", "global") == counted
 
 
 _SUFFIX = re.compile(r"_(total|created|bucket|count|sum)$")

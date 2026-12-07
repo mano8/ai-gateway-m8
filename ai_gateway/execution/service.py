@@ -20,7 +20,9 @@
    * a failure established before any request byte, with no
      ``first_byte_sent_at`` recorded → ``dispatching → released``;
    * a provider answer — an error status, or an answer the validator refused
-     — → ``failed``; a provider 429 also sets the credential's cooldown;
+     — → ``failed``; a provider 429 also sets the credential's cooldown, and
+     a ``401``/``403`` is counted and marked on the audit line, with no
+     credential change;
    * anything else after the marker — a timeout, a transport loss, a
      cancellation, an unexpected error — → ``charged_uncertain``.
 
@@ -515,6 +517,12 @@ class ExecutionService:
         if failure.throttled and resolution.credential_id is not None:
             cooldown = (resolution.credential_id, failure.retry_after_seconds or 0)
             metrics.CREDENTIAL_THROTTLED.labels(provider_type=provider_type).inc()
+        if failure.auth_failure and resolution.credential_id is not None:
+            # A trace only: ``auth_failure_count`` moves on ``:validate`` alone.
+            # A binding names its own scope's credential, so this is its scope.
+            metrics.CREDENTIAL_AUTH_FAILURES.labels(
+                provider_type=provider_type, scope_type=resolution.scope_type.value
+            ).inc()
         incident = None
         if failure.incident is not None:
             incident = (failure.incident, resolution.model_id)
@@ -526,6 +534,7 @@ class ExecutionService:
             error=failure.code,
             cooldown=cooldown,
             incident=incident,
+            auth_failure=failure.auth_failure,
         )
 
     def _receipt(

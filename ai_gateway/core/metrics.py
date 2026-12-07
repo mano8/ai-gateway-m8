@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Final
 
+from ai_sdk_m8.schemas.management import ProviderType, ScopeType
 from prometheus_client import Counter, Gauge, Histogram
 
 from fastapi_m8 import REGISTRY
@@ -75,6 +76,19 @@ CREDENTIAL_THROTTLED: Final = Counter(
     ["provider_type"],
     registry=REGISTRY,
 )
+CREDENTIAL_AUTH_FAILURES: Final = Counter(
+    "ai_credential_auth_failures",
+    "Executions whose provider answered 401 or 403 to a credential (alert)",
+    ["provider_type", "scope_type"],
+    registry=REGISTRY,
+)
+# Both labels are closed, so every series starts at 0: ``increase()`` would
+# not see the first refusal of a series that first appears at 1.
+for _provider in ProviderType:
+    for _scope in ScopeType:
+        CREDENTIAL_AUTH_FAILURES.labels(
+            provider_type=_provider.value, scope_type=_scope.value
+        )
 AUDIT_TABLE_BYTES: Final = Gauge(
     "ai_audit_table_bytes",
     "Total relation size of an audit table",
@@ -153,6 +167,7 @@ def label_allowlist() -> dict[str, frozenset[str]]:
         "ai_breaker_state": frozenset({"provider_type"}),
         "ai_remote_artifacts": frozenset({"status"}),
         "ai_credential_throttled": frozenset({"provider_type"}),
+        "ai_credential_auth_failures": frozenset({"provider_type", "scope_type"}),
         "ai_audit_table_bytes": frozenset({"table"}),
         "ai_scheduler_lease_epoch": frozenset(),
         "ai_credential_material_lost": frozenset(),

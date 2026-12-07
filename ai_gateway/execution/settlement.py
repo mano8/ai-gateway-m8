@@ -258,26 +258,29 @@ def vacate(connection: Connection, client_id: str) -> None:
 
 
 def _audit_settled(
-    row: RowMapping, status: ExecutionStatus, error: AiErrorCode | None
+    row: RowMapping,
+    status: ExecutionStatus,
+    error: AiErrorCode | None,
+    *,
+    auth_failure: bool,
 ) -> None:
     """Log the structured ``execution`` audit line for one settled row.
 
     Ids, units and status only — never a content or identity field (S-11).
+    ``auth_failure`` is present, and true, only when the provider answered
+    ``401``/``403``.
     """
-    logger.info(
-        "audit %s",
-        json.dumps(
-            {
-                "trail": "execution",
-                "execution_id": str(row["id"]),
-                "status": status.value,
-                "error_class": None if error is None else error.value,
-                "units": row["reserved_units"],
-                "reservation_day": str(row["reservation_day"]),
-            },
-            sort_keys=True,
-        ),
-    )
+    line = {
+        "trail": "execution",
+        "execution_id": str(row["id"]),
+        "status": status.value,
+        "error_class": None if error is None else error.value,
+        "units": row["reserved_units"],
+        "reservation_day": str(row["reservation_day"]),
+    }
+    if auth_failure:
+        line["auth_failure"] = True
+    logger.info("audit %s", json.dumps(line, sort_keys=True))
 
 
 def close(
@@ -287,6 +290,7 @@ def close(
     status: ExecutionStatus,
     error: AiErrorCode | None = None,
     values: Mapping[str, object] | None = None,
+    auth_failure: bool = False,
 ) -> list[UUID]:
     """
     Move every row matching ``where`` to the terminal ``status``.
@@ -327,7 +331,7 @@ def close(
     for row in rows:
         _settle_units(connection, row, charge=charge)
         vacate(connection, row["client_scope_id"])
-        _audit_settled(row, status, error)
+        _audit_settled(row, status, error, auth_failure=auth_failure)
     RESERVATIONS_SETTLED.labels(outcome=status.value).inc(len(rows))
     return [row["id"] for row in rows]
 
@@ -370,6 +374,7 @@ def settle(
     usage: ProviderUsage | None = None,
     cooldown: tuple[UUID, int] | None = None,
     incident: tuple[Incident, UUID] | None = None,
+    auth_failure: bool = False,
 ) -> bool:
     """
     Settle a dispatched row as ``ok``, ``failed`` or ``charged_uncertain``.
@@ -377,7 +382,8 @@ def settle(
     One ``UPDATE … WHERE status = 'dispatching'``: a late answer after a
     sweeper settled the row changes nothing. A provider 429's cooldown is
     applied to the credential, and an incident audited against the recorded
-    model, whatever the row's state.
+    model, whatever the row's state. ``auth_failure`` only marks the audit
+    line; it changes no credential.
     """
     where = sa.and_(
         _E.c.id == execution_id, _E.c.status == ExecutionStatus.DISPATCHING.value
@@ -399,7 +405,14 @@ def settle(
                 {"incident": reason.value, "execution_id": str(execution_id)},
             )
         settled = bool(
-            close(connection, where, status=status, error=error, values=values)
+            close(
+                connection,
+                where,
+                status=status,
+                error=error,
+                values=values,
+                auth_failure=auth_failure,
+            )
         )
     audit.emit()
     return settled

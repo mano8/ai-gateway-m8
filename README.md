@@ -413,6 +413,23 @@ path "transit/decrypt/<key>" { capabilities = ["update"] }
 path "auth/token/lookup-self" { capabilities = ["read"] }
 ```
 
+## Refused provider keys
+
+An execution the provider answers `401` or `403` settles `failed` with
+`error_class = provider_rejected`. Its `execution` audit line then carries
+`auth_failure: true`, and when the call used a credential
+`ai_credential_auth_failures_total{provider_type,scope_type}` goes up by one
+(`scope_type` is the credential's: `global`, `tenant` or `user`). A keyless
+provider's refusal marks the line only.
+
+Alert on any increase of that counter, for example
+`increase(ai_credential_auth_failures_total[5m]) > 0`. Then run `:validate` on
+the credential: it is the only thing that moves `auth_failure_count` and can
+make a credential `invalid`. An execution never changes the credential, so a
+refused key stays `active` until someone validates, rotates or disables it.
+A `403` can also mean the provider refused that one request, not the key;
+`:validate` tells the two apart.
+
 ## Remote-artifact residual risk
 
 A provider file the scheduler could not prove deleted stays
