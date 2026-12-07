@@ -66,8 +66,8 @@ def _ini(tmp_path: Path, *revisions: tuple[str, str | None]) -> Path:
     return ini
 
 
-def test_the_packaged_head_is_the_initial_schema() -> None:
-    assert prestart.packaged_head() == "0001_initial"
+def test_the_packaged_head_is_the_latest_revision() -> None:
+    assert prestart.packaged_head() == "0002_execution_resolution_frozen"
 
 
 def test_the_packaged_version_table_is_the_gateways_own() -> None:

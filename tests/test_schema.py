@@ -119,6 +119,43 @@ def test_upgrade_downgrade_upgrade_on_a_fresh_database() -> None:
         admin.dispose()
 
 
+def test_a_0_2_0_database_upgrades_in_place() -> None:
+    """``0001_initial`` (the 0.2.0 schema) with a row upgrades to the head."""
+    admin = pg.admin_engine()
+    name = "ai_gateway_test_upgrade_in_place"
+    try:
+        with admin.connect() as c:
+            c.execute(text(f"DROP DATABASE IF EXISTS {name}"))
+            c.execute(text(f"CREATE DATABASE {name} OWNER {pg.OWNER}"))
+        on_db = pg.admin_engine(name)
+        with on_db.connect() as c:
+            c.execute(text(f"ALTER SCHEMA public OWNER TO {pg.OWNER}"))
+        on_db.dispose()
+        url = pg.owner_url().set(database=name)
+        config = pg.alembic_config(url)
+        command.upgrade(config, "0001_initial")
+        command.upgrade(config, "head")
+        on_db = pg.admin_engine(name)
+        with on_db.connect() as c:
+            assert (
+                c.execute(
+                    text("SELECT version_num FROM alembic_version_ai")
+                ).scalar_one()
+                == "0002_execution_resolution_frozen"
+            )
+            body = c.execute(
+                text("SELECT pg_get_functiondef('ai_execution_transition'::regproc)")
+            ).scalar_one()
+        on_db.dispose()
+        assert "OLD.resolved_credential_id IS NOT NULL" in body
+        command.downgrade(config, "0001_initial")
+        command.upgrade(config, "head")
+    finally:
+        with admin.connect() as c:
+            c.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        admin.dispose()
+
+
 # --- the role split (D-04) ---------------------------------------------------
 
 
@@ -197,7 +234,7 @@ def test_the_runtime_role_cannot_run_alembic() -> None:
     with pg.owner_engine().connect() as c:
         assert (
             c.execute(text("SELECT version_num FROM alembic_version_ai")).scalar_one()
-            == "0001_initial"
+            == "0002_execution_resolution_frozen"
         )
 
 
@@ -1110,13 +1147,20 @@ def test_an_execution_starts_in_its_first_status(
         {"reserved_units": 99},
         {"resolved_credential_version": 2},
         {"resolved_provider_id": None},
+        {"resolved_credential_id": None},
+        {"resolved_profile_id": None},
+        {"execution_identity": "other"},
+        {"embedding_space_id": "other"},
+        {"data_class": "restricted"},
     ],
 )
 def test_a_recorded_reservation_never_changes(
     runtime: Engine, world: dict[str, uuid.UUID], change: dict[str, Any]
 ) -> None:
     with runtime.begin() as c:
-        execution_id = f.execution(c, world)
+        execution_id = f.execution(
+            c, world, execution_identity="e" * 32, embedding_space_id="s" * 32
+        )
     refused(
         runtime,
         lambda c: c.execute(
@@ -1174,7 +1218,16 @@ def test_the_full_ocr_lifecycle(runtime: Engine, world: dict[str, uuid.UUID]) ->
             spool_expires_at=now + timedelta(minutes=5),
             ocr_options={"pages": None},
         )
-        f.set_status(c, execution_id, "pending", **f.reservation(world, now))
+        # The spooled -> pending CAS records the dispatch context's class and
+        # the whole resolution (T35a): none of it is frozen before pending.
+        f.set_status(
+            c,
+            execution_id,
+            "pending",
+            data_class="restricted",
+            execution_identity="e" * 32,
+            **f.reservation(world, now),
+        )
         f.set_status(
             c,
             execution_id,
