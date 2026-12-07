@@ -78,6 +78,13 @@ home directory.
 `tests/test_compose_policy.py` asserts all of this for every stack and for
 the production template.
 
+- **Capabilities.** Every service of every stack drops every capability, with
+  `no-new-privileges`, and none is privileged. Only two one-shots add any
+  back: `perms-init` (`CHOWN`, `FOWNER`, `DAC_OVERRIDE`) and `db-init`
+  (`DAC_READ_SEARCH`). `m8_db` and `redis_cache`, whose `data_net` traffic is
+  plain, start as a non-root uid (`70` and `1000`) and need none. A database
+  volume created before this keeps working: its files already belong to uid
+  `70`.
 - **Container hardening.** `ai_gateway`, `ai_gateway_scheduler` and
   `ai-migrate`:
   - run as uid 1000 with a read-only root;

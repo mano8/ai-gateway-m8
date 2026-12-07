@@ -42,6 +42,10 @@ from .scheduler.runner import last_successes
 logger = logging.getLogger(__name__)
 
 
+class RunModeError(RuntimeError):
+    """The web app was started with another run-mode's settings (D-42)."""
+
+
 async def check_db() -> HealthCheckResult:
     """Check database reachability."""
     try:
@@ -198,7 +202,19 @@ def _register_metrics_endpoint(
 
 
 def build_app(app_settings: Settings) -> FastAPI:
-    """Wire the gateway application for ``app_settings``."""
+    """
+    Wire the gateway application for ``app_settings``.
+
+    Refuses ``AI_RUN_MODE=scheduler``: that settings view holds no fingerprint
+    key and no receipt seed, so a web process would boot and then fail each
+    request that needs one.
+    """
+    if app_settings.is_scheduler:
+        raise RunModeError(
+            "AI_RUN_MODE=scheduler: the web app refuses to start. Remove "
+            "AI_RUN_MODE from this service's environment; only the scheduler "
+            "and ai-migrate set it."
+        )
     api_router = APIRouter(prefix=app_settings.API_PREFIX)
     api_router.include_router(domain_router)
     cred = app_settings.METRICS_SCRAPE_CREDENTIAL

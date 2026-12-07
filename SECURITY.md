@@ -1659,6 +1659,11 @@ Tests:
 The stacks under `docker_compose/` are part of the security posture, so a
 policy test reads each one, and the production template, as data:
 
+- every service of every stack drops every capability, with
+  `no-new-privileges`, and only the `perms-init` and `db-init` one-shots add
+  any back. This includes `m8_db` and `redis_cache`, which start as non-root
+  uids: `data_net` carries plain PostgreSQL and Redis traffic, so no member
+  holds `NET_RAW`;
 - the web, scheduler and `ai-migrate` services run as uid 1000 with a
   read-only root, every capability dropped, `no-new-privileges`, and memory
   and pid limits. None mounts a host path, and no service mounts the Docker

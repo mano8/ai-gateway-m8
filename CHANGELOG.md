@@ -16,6 +16,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could forge `X-Forwarded-For` for a fresh per-IP login budget. An operator's
   real `auth.env` needs the line: without it, the issuer does not trust
   Traefik's new address and every client shares one login budget.
+- **The web app refuses the scheduler's run-mode** (`T35c`): with
+  `AI_RUN_MODE=scheduler` it now exits at start with `RunModeError`. Before,
+  it booted and failed later: credential writes raised and OCR was refused
+  before send. The scheduler and `ai-migrate` still set it. An operator who
+  set it in an env file shared with the web service must remove it.
+- **`m8_db` and `redis_cache` hold no capability** (`T35c`): in the four
+  runnable stacks both now drop every capability, with `no-new-privileges`,
+  and start as non-root uids (`70:70` and `1000:1000`). Before, they kept
+  Docker's default capabilities, `NET_RAW` included, on `data_net`, whose
+  traffic is plain, and `redis-server` ran as root. No volume change is
+  needed. The compose policy test now holds this for every service of every
+  stack.
 
 ### Added
 

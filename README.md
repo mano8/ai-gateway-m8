@@ -250,6 +250,9 @@ filesystem.
 
 ### The scheduler (D-42)
 
+Never set `AI_RUN_MODE` on the web service or in a shared `env_file`: the web
+app refuses to start with `AI_RUN_MODE=scheduler` (`RunModeError`).
+
 `scheduler_start.sh` exports `AI_RUN_MODE=scheduler` and runs
 `python -m ai_gateway.scheduler`, which repeats the start-up checks above and
 then runs every scheduled job under a fenced database lease. The same

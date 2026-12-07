@@ -2,10 +2,11 @@
 The compose policy test (T87): every gateway deployment example keeps the
 gateway's container, secret, spool and configuration rules.
 
-It reads the stack files as data (no Docker needed) and asserts, for the web
-service, the scheduler and ``ai-migrate`` of every stack: non-root user,
-read-only root, every capability dropped and none added, no-new-privileges,
-memory and pid limits, no Docker socket or host-path mount, the per-service
+It reads the stack files as data (no Docker needed) and asserts, for every
+service of every stack: every capability dropped, no-new-privileges, not
+privileged, and no capability added beyond the two one-shots' stated lists.
+For the web service, the scheduler and ``ai-migrate``: non-root user,
+read-only root, none added, memory and pid limits, no Docker socket or host-path mount, the per-service
 secret list D-42 states, the ``ai_spool`` volume without NFS/CIFS options and
 sized by the D-45 rule, Alembic only in ``ai-migrate``; and, for each stack's
 gateway env template, the ratified first-deployment values.
@@ -33,6 +34,16 @@ WEB: Final = "ai_gateway"
 SCHEDULER: Final = "ai_gateway_scheduler"
 MIGRATE: Final = "ai-migrate"
 GATEWAY: Final = (WEB, SCHEDULER, MIGRATE)
+
+#: The only services that add a capability back, each a one-shot with no
+#: published port: handing files to their readers' uids, and reading them.
+ADDED_CAPABILITIES: Final = {
+    "perms-init": frozenset({"CHOWN", "FOWNER", "DAC_OVERRIDE"}),
+    "db-init": frozenset({"DAC_READ_SEARCH"}),
+}
+
+#: The data stores on data_net, and the non-root uid each starts as.
+DATA_STORE_USERS: Final = {"m8_db": "70:70", "redis_cache": "1000:1000"}
 
 #: Secrets every gateway service needs to construct its settings.
 COMMON_SECRETS: Final = frozenset(
@@ -147,7 +158,60 @@ def _limits(service: Mapping[str, Any]) -> Mapping[str, Any]:
     return limits
 
 
+def _hardening_violations(name: str, service: Mapping[str, Any]) -> list[str]:
+    """What keeps ``service`` from the rule every stack service follows."""
+    violations = []
+    if service.get("cap_drop") != ["ALL"]:
+        violations.append("cap_drop is not [ALL]")
+    added = set(service.get("cap_add", [])) - ADDED_CAPABILITIES.get(name, frozenset())
+    if added:
+        violations.append(f"cap_add {sorted(added)}")
+    if "no-new-privileges:true" not in service.get("security_opt", []):
+        violations.append("no-new-privileges is not set")
+    if service.get("privileged"):
+        violations.append("privileged")
+    return violations
+
+
 # ── container hardening ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("stack", STACKS)
+def test_every_service_drops_its_capabilities(stack: str) -> None:
+    violations = {
+        name: found
+        for name, service in _services(stack).items()
+        if (found := _hardening_violations(name, service))
+    }
+    assert not violations
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"cap_drop": None}, "cap_drop is not [ALL]"),
+        ({"cap_drop": ["NET_RAW"]}, "cap_drop is not [ALL]"),
+        ({"cap_add": ["NET_RAW"]}, "cap_add ['NET_RAW']"),
+        ({"security_opt": None}, "no-new-privileges is not set"),
+        ({"privileged": True}, "privileged"),
+    ],
+)
+def test_the_hardening_rule_refuses_a_weaker_service(
+    change: Mapping[str, Any], expected: str
+) -> None:
+    hardened = {"cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"]}
+    service = {k: v for k, v in {**hardened, **change}.items() if v is not None}
+    assert _hardening_violations("m8_db", hardened) == []
+    assert _hardening_violations("m8_db", service) == [expected]
+
+
+@pytest.mark.parametrize("stack", RUNNABLE)
+def test_the_data_stores_start_without_root_or_a_capability(stack: str) -> None:
+    services = _services(stack)
+    for name, user in DATA_STORE_USERS.items():
+        assert services[name]["user"] == user, name
+        assert "cap_add" not in services[name], name
+        assert services[name]["networks"] == ["data_net"], name
 
 
 @pytest.mark.parametrize("stack", STACKS)
