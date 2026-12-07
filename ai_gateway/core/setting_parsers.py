@@ -75,4 +75,45 @@ def parse_internal_hosts(raw: str | None) -> frozenset[tuple[str, int]]:
     return frozenset(hosts)
 
 
-__all__ = ["parse_capabilities", "parse_internal_hosts", "split_list", "valid_port"]
+#: The ``AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`` value that names no external host.
+NO_EXTERNAL_HOST = "none"
+
+
+def parse_external_hosts(raw: str | None) -> frozenset[str] | None:
+    """
+    ``AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS``: lower-case public host names (T34e).
+
+    Unset is ``None``: no host restriction, which the settings refuse under
+    production or strict mode. ``none`` alone is the empty list, so no
+    external destination at all. Each entry is a literal name of two labels or
+    more, in its ASCII (IDNA) form; an address, a port, a wildcard or a single
+    label is refused.
+    """
+    if raw is None:
+        return None
+    entries = split_list(raw)
+    if entries == [NO_EXTERNAL_HOST]:
+        return frozenset()
+    if not entries:
+        raise ValueError(
+            "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS lists no host; "
+            f"set it to {NO_EXTERNAL_HOST!r} to allow no external provider"
+        )
+    for entry in entries:
+        if "." not in entry or not _hostname_ok(entry):
+            raise ValueError(
+                f"AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS entry {entry!r} is not a "
+                "lower-case host name of two labels or more (no address, port "
+                "or wildcard)"
+            )
+    return frozenset(entries)
+
+
+__all__ = [
+    "NO_EXTERNAL_HOST",
+    "parse_capabilities",
+    "parse_external_hosts",
+    "parse_internal_hosts",
+    "split_list",
+    "valid_port",
+]

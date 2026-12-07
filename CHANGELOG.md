@@ -8,6 +8,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **External provider destination allowlist** (`T34e`, the §12 decision
+  R-3): `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`, a comma list of literal
+  lower-case host names (two labels or more; no address, port or wildcard),
+  or `none` for no external provider. It is the external counterpart of
+  `AI_PROVIDER_ALLOWED_INTERNAL_HOSTS`. **It is required under production
+  and strict mode**, where an unset value refuses boot. Unset elsewhere, it
+  restricts no host. An `external` provider whose host is not listed is
+  refused on `POST` and `PATCH` (`422`) and again before every call, with
+  the existing destination error, and no request is sent. A refused write is
+  audited as `provider.destination_refused` in its own transaction. The row
+  records the boundary, the reason and the parsed host and port, never the
+  URL. A stored external provider whose host the list no longer names does
+  not refuse boot: start-up sets `ai_external_providers_unlisted` (a count,
+  no label) and logs the provider ids. A new or repointed external
+  provider, every global binding create, update or delete, and every
+  refused destination raise an alert after the commit:
+  `ai_destination_alerts{event}` and a warning on the `ai_gateway.alerts`
+  logger. The four compose stacks list `api.example.com`, the security
+  suite's documentation-domain provider. `vault_prod_template` sets `none`.
+  No schema change.
+
 - **Installation copies** (`T34d`): `python -m ai_gateway.installation
   clone-init --confirm-source <recorded id> --source-receipt-kid <kid|none>
   [--dry-run]`, run as the schema owner on a copied `ai_db` configured with
@@ -96,6 +117,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   security-tests-m8 live row `o08` (T34c).
 
 ### Documentation
+
+- `SECURITY.md` (`T34e`): *Malicious superuser input* is restated. Adding a
+  destination now needs access to the deployment's configuration, not only
+  a session. *Server-side request forgery and outbound egress* states the
+  external host rule and what happens to a provider whose host was dropped.
+  *Logging, metrics and error disclosure* states the destination alerts.
+  Each cites its tests.
 
 - `SECURITY.md`: an *Installation copies: `clone-init` (T34d)* control
   section with its tests. *Installation identity and copies* is the

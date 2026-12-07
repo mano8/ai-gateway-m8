@@ -19,7 +19,13 @@ from ai_gateway.core.config import (
     describe_validation_error,
 )
 from ai_gateway.core.policy import DEFAULT_POLICY, Destination
-from conftest import ADMISSION_LIMITS, FINGERPRINT_KEY_FILE, KEK_FILE, write_key_file
+from conftest import (
+    ADMISSION_LIMITS,
+    FINGERPRINT_KEY_FILE,
+    KEK_FILE,
+    PRODUCTION_DESTINATIONS,
+    write_key_file,
+)
 from fastapi_m8 import ConsumerCredential
 
 Build = Callable[..., Settings]
@@ -235,6 +241,7 @@ def test_plain_http_vault_is_refused_under_production(build: Build) -> None:
         "AI_VAULT_AUTH_METHOD": "token_file",
         "AI_VAULT_TOKEN_FILE": write_key_file("tok2", b"t"),
         "AI_USER_BYOK_ENABLED": "true",
+        **PRODUCTION_DESTINATIONS,
     }
     build(**overrides)  # accepted outside production (learning-only dev Vault)
     refused(build, "must be https", ENVIRONMENT="production", **overrides)
@@ -295,6 +302,7 @@ def test_a_reused_secret_is_refused_under_production(build: Build) -> None:
         "PRIVATE_API_SECRET": same,
         "EVENT_SIGNING_KEY": same,
         "AI_USER_BYOK_ENABLED": "true",
+        **PRODUCTION_DESTINATIONS,
     }
     build(**overrides)
     refused(
@@ -309,14 +317,17 @@ def test_a_reused_secret_is_refused_under_production(build: Build) -> None:
 
 
 def test_user_byok_must_be_explicit_under_production(build: Build) -> None:
-    refused(build, "AI_USER_BYOK_ENABLED must be set", ENVIRONMENT="production")
-    refused(build, "AI_USER_BYOK_ENABLED must be set", STRICT_PRODUCTION_MODE="true")
-    assert build(
-        ENVIRONMENT="production", AI_USER_BYOK_ENABLED="true", **ADMISSION_LIMITS
-    ).user_byok_enabled
-    assert not build(
-        ENVIRONMENT="production", AI_USER_BYOK_ENABLED="false", **ADMISSION_LIMITS
-    ).user_byok_enabled
+    for mode in ({"ENVIRONMENT": "production"}, {"STRICT_PRODUCTION_MODE": "true"}):
+        refused(
+            build, "AI_USER_BYOK_ENABLED must be set", **mode, **PRODUCTION_DESTINATIONS
+        )
+    production = {
+        "ENVIRONMENT": "production",
+        **ADMISSION_LIMITS,
+        **PRODUCTION_DESTINATIONS,
+    }
+    assert build(AI_USER_BYOK_ENABLED="true", **production).user_byok_enabled
+    assert not build(AI_USER_BYOK_ENABLED="false", **production).user_byok_enabled
 
 
 @pytest.mark.parametrize("missing", ADMISSION_SETTINGS)
@@ -334,6 +345,7 @@ def test_admission_bounds_must_be_set_under_production(
             AI_USER_BYOK_ENABLED="true",
             **mode,
             **limits,
+            **PRODUCTION_DESTINATIONS,
         )
     # Outside production an unset bound is simply not enforced.
     relaxed = build(ENVIRONMENT="local", STRICT_PRODUCTION_MODE="false", **limits)
@@ -652,6 +664,57 @@ def test_internal_hosts_must_be_name_port_pairs(build: Build, value: str) -> Non
 def test_internal_hosts_parse(build: Build) -> None:
     settings = build(AI_PROVIDER_ALLOWED_INTERNAL_HOSTS="ollama:11434, tei.ai-net:8080")
     assert settings.internal_hosts == {("ollama", 11434), ("tei.ai-net", 8080)}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "api",
+        "API.example.com",
+        "api.example.com:443",
+        "*.example.com",
+        "93.184.216.34",
+        "[::1]",
+        "api.example.com.",
+        "api_x.example.com",
+        "none, api.example.com",
+        "https://api.example.com",
+    ],
+)
+def test_external_hosts_must_be_literal_names(build: Build, value: str) -> None:
+    refused(
+        build,
+        "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS entry .* is not a lower-case host name",
+        AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS=value,
+    )
+
+
+def test_external_hosts_parse(build: Build) -> None:
+    assert build().external_hosts is None  # unset: no host restriction
+    settings = build(
+        AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS="api.mistral.ai, xn--bcher-kva.example"
+    )
+    assert settings.external_hosts == {"api.mistral.ai", "xn--bcher-kva.example"}
+    assert build(AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS="none").external_hosts == set()
+    refused(build, "lists no host", AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS=",")
+    refused(build, "changethis", AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS="changethis")
+
+
+def test_external_hosts_are_required_under_production(build: Build) -> None:
+    production = {"AI_USER_BYOK_ENABLED": "true", **ADMISSION_LIMITS}
+    for mode in ({"ENVIRONMENT": "production"}, {"STRICT_PRODUCTION_MODE": "true"}):
+        refused(
+            build,
+            "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS must be set under production",
+            **mode,
+            **production,
+        )
+    accepted = build(
+        ENVIRONMENT="production",
+        AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS="none",
+        **production,
+    )
+    assert accepted.external_hosts == set()
 
 
 @pytest.mark.parametrize("value", [",", "443,x", "0"])

@@ -104,6 +104,28 @@ SERVICE_CLIENTS_ROTATING: Final = Gauge(
     registry=REGISTRY,
 )
 
+#: The destination changes and refusals that raise an alert (T34e).
+DESTINATION_ALERT_EVENTS: Final = frozenset(
+    {
+        "external_provider_created",
+        "external_provider_repointed",
+        "global_binding_changed",
+        "destination_refused",
+    }
+)
+DESTINATION_ALERTS: Final = Counter(
+    "ai_destination_alerts",
+    "Superuser changes to where data may go, and refused destinations (alert)",
+    ["event"],
+    registry=REGISTRY,
+)
+EXTERNAL_PROVIDERS_UNLISTED: Final = Gauge(
+    "ai_external_providers_unlisted",
+    "Stored external providers whose host AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS "
+    "no longer lists (alert)",
+    registry=REGISTRY,
+)
+
 _BREAKER_LEVEL: Final = {
     BreakerState.CLOSED: 0,
     BreakerState.HALF_OPEN: 1,
@@ -137,4 +159,6 @@ def label_allowlist() -> dict[str, frozenset[str]]:
         "ai_vault_orphan_paths": frozenset({"state"}),
         "ai_reservations_settled": frozenset({"outcome"}),
         "ai_service_clients_rotating": frozenset(),
+        "ai_destination_alerts": frozenset({"event"}),
+        "ai_external_providers_unlisted": frozenset(),
     }

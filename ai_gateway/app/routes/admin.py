@@ -65,10 +65,13 @@ def list_providers() -> list[ProviderAdmin]:
 )
 def create_provider(body: ProviderCreate, user: CurrentSuperuser) -> ProviderAdmin:
     """Register a provider endpoint."""
-    with audited_transaction(db_engine) as tx:
-        return registry.create_provider(
-            tx, Actor.of_user(user), body, destination_policy
-        )
+    actor = Actor.of_user(user)
+    try:
+        with audited_transaction(db_engine) as tx:
+            return registry.create_provider(tx, actor, body, destination_policy)
+    except registry.DestinationRefused as refused:
+        _record_refusal(actor, refused)
+        raise
 
 
 @router.get("/providers/{provider_id}", response_model=ProviderAdmin)
@@ -83,10 +86,21 @@ def update_provider(
     provider_id: UUID, body: ProviderUpdate, user: CurrentSuperuser
 ) -> ProviderAdmin:
     """Change a provider."""
+    actor = Actor.of_user(user)
+    try:
+        with audited_transaction(db_engine) as tx:
+            return registry.update_provider(
+                tx, actor, provider_id, body, destination_policy
+            )
+    except registry.DestinationRefused as refused:
+        _record_refusal(actor, refused)
+        raise
+
+
+def _record_refusal(actor: Actor, refused: registry.DestinationRefused) -> None:
+    """The refused write rolled back; its refusal is audited on its own (T34e)."""
     with audited_transaction(db_engine) as tx:
-        return registry.update_provider(
-            tx, Actor.of_user(user), provider_id, body, destination_policy
-        )
+        registry.record_refusal(tx, actor, refused)
 
 
 # --- models --------------------------------------------------------------------

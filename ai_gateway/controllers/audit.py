@@ -7,6 +7,10 @@ commits each row is also emitted as one structured log event, so a restore
 that rewinds ``ai_db`` does not erase the record of a later change — as
 evidence, not authority. Nothing is logged for a change that rolled back.
 
+A change to where data may go also raises an **alert** once it commits
+(T34e): the ``ai_destination_alerts{event}`` counter and one warning on the
+``ai_gateway.alerts`` logger, whose ``event`` is a member of a closed vocabulary.
+
 Audit metadata carries before/after **metadata**, never a secret, and is
 bounded to the 4 KiB the table's ``CHECK`` allows: when it would not fit,
 long strings are replaced by their SHA-256 and length.
@@ -24,10 +28,13 @@ from typing import Final
 
 from sqlalchemy import Connection, Engine, insert
 
+from ai_gateway.core.metrics import DESTINATION_ALERT_EVENTS, DESTINATION_ALERTS
 from ai_gateway.db_models.audit import ai_admin_audit, ai_credential_audit
 from fastapi_m8 import UserModel
 
 logger = logging.getLogger("ai_gateway.audit")
+#: Destination alerts, on their own logger so a sink can route them (T34e).
+alert_logger = logging.getLogger("ai_gateway.alerts")
 
 #: The audit tables' ``octet_length(metadata::text)`` bound.
 AUDIT_METADATA_MAX_BYTES: Final = 4096
@@ -89,6 +96,7 @@ class AuditedTransaction:
     def __init__(self, connection: Connection) -> None:
         self.connection = connection
         self._events: list[dict[str, object]] = []
+        self._alerts: list[tuple[str, dict[str, object]]] = []
 
     def admin(
         self,
@@ -134,11 +142,25 @@ class AuditedTransaction:
         self.connection.execute(insert(ai_credential_audit).values(**values))
         self._events.append({"trail": "credential", **values})
 
+    def alert(self, event: str, fields: Mapping[str, object]) -> None:
+        """Raise the ``event`` destination alert once the change commits."""
+        if event not in DESTINATION_ALERT_EVENTS:
+            raise ValueError(f"{event!r} is not a destination alert event")
+        self._alerts.append((event, dict(fields)))
+
     def emit(self) -> None:
-        """Log every recorded event; called only after the commit."""
+        """Log every recorded event and raise every alert; only after the commit."""
         for event in self._events:
             logger.info("audit %s", json.dumps(event, sort_keys=True, default=str))
         self._events.clear()
+        for name, fields in self._alerts:
+            DESTINATION_ALERTS.labels(event=name).inc()
+            alert_logger.warning(
+                "destination_alert %s %s",
+                name,
+                json.dumps(fields, sort_keys=True, default=str),
+            )
+        self._alerts.clear()
 
 
 @contextmanager
