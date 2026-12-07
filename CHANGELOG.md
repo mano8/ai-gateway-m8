@@ -496,6 +496,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `SECURITY.md` *Live proofs*: the `security-tests-m8` suite's
   `vault_kv_m8` run (2026-12-05, 90 rows), its `k01` row and `x01`'s KV
   extension; `vault_kv_m8` is no longer listed as not run live.
+- `SECURITY.md` *Live proofs*: the release-candidate run on the four stacks
+  (2026-12-07), and the `o01`–`o08`, `d07` and `d08` rows in the section map.
+  `postgres_m8` is no longer listed as not run live.
 
 ## [0.1.0] - 2026-10-18
 

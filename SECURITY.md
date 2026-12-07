@@ -365,22 +365,33 @@ A passed provider-side expiry is defense in depth, never proof.
 (`run --target ai-gateway`, plan step `T88`) checks these controls against
 a running stack. Its rows up to `o08` are released in `security-tests-m8`
 0.8.0; the `T34e` rows (`d02` as reworked, `d07`, `d08`) are merged on its
-`main` and not yet released. On 2026-10-25, at
-commit `1b92fb7`, it passed in full on `vault_transit_m8`. On
-`encrypted_db_m8` every other row passed, and the restore row passed once
-its own setup was corrected. On 2026-12-05, after `T24` was merged, it
-passed in full on `vault_kv_m8` (90 rows), including the two KV rows below.
-Its rows, by section:
+`main` and not yet released. On 2026-12-07, before the `0.2.0` tag (plan
+step `T35`, decision R-6), it passed on all four stacks with the release
+candidate. The candidate was built from the release-preparation branch,
+whose code is `main` `6f4ba11` (only Markdown files differ, and
+`.dockerignore` keeps them out of the image). The results:
+
+| Stack | Result |
+| --- | --- |
+| `postgres_m8` (development) | 100 passed, 5 skipped (`s05`, `d07`, `d08`: production only; `t02`, `k01`: Vault only) |
+| `encrypted_db_m8` | 103 passed, 2 skipped (`t02`, `k01`) |
+| `vault_transit_m8` | 104 passed, 1 skipped (`k01`) |
+| `vault_kv_m8` | 105 passed |
+
+`d08` ran with the fix to its own SQL guard (`security-tests-m8` #46).
+Earlier runs: on 2026-10-25, at commit `1b92fb7`, on `vault_transit_m8` and
+`encrypted_db_m8`; on 2026-12-05, after `T24` was merged, on `vault_kv_m8`
+(90 rows). Its rows, by section:
 
 | Section | Live rows |
 | --- | --- |
 | *Vault KV writes and reconciliation (T24)* | `k01` (a `replace` interrupted between its KV write and its commit is rolled back; a write delayed past its rollback never becomes current); `x01`'s KV extension |
-| *Credential storage and decryption*, *Logging, metrics and error disclosure* | `e01`, `u06` (canary keys absent from `pg_dump`, logs, metrics and answers); `s05`–`s07` |
+| *Credential storage and decryption*, *Logging, metrics and error disclosure* | `e01`, `u06` (canary keys absent from `pg_dump`, logs, metrics and answers); `s05`–`s07`; `d08` (a refused destination audited as `provider.destination_refused` without its URL, its userinfo absent from `pg_dump`, and counted by `ai_destination_alerts`) |
 | *Credential access* | `u01`–`u05`; `f04`, `f05` |
-| *Service clients* | `c02` (no client, wrong secret, unknown client); a registered client **without** a scope is not yet tested |
+| *Service clients* | `c02` (no client, wrong secret, unknown client); `o05`–`o08` (a rotation with two digests: either secret authenticates; a third, a repeated or a plaintext entry refuses boot; no `401` window; `ai_service_clients_rotating` counts the overlap); `o01`–`o04`, the same for the issuer's own consumers; a registered client **without** a scope is not yet tested |
 | *Job-context forgery, replay and substitution* | `c01`, `c03`–`c10`, including eight concurrent replays redeeming once |
 | *Data-class policy and provider destinations* | `f01`–`f03`, `c11` |
-| *Server-side request forgery and outbound egress* | `d01`–`d04`; `s01`–`s04` for the public router |
+| *Server-side request forgery and outbound egress* | `d01`–`d04`; `d07` (under production, an external host the deployment does not list is refused at write); `s01`–`s04` for the public router |
 | *Denial of wallet and resource exhaustion* | `f06`, `r01`–`r03` |
 | *Database roles and migrations* | `d05`, `d06`, `b01`, `b02` |
 | *Scheduler lease and fencing*, *Sweepers and recovery* | `t01`; `t02` (Vault stacks) |
@@ -389,8 +400,8 @@ Its rows, by section:
 Not run live yet: replay through a replica whose clock lags, the D-44
 window, every OCR and spool row (OCR is off on every stack), remote
 artifacts (the KV-backed remote-artifact cleanup included), a change
-between reservation and marker, the `T33` retention predicate with
-settlement blocked, and `postgres_m8`.
+between reservation and marker, and the `T33` retention predicate with
+settlement blocked.
 
 ### Credential storage and decryption
 
