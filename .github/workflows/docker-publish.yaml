@@ -112,15 +112,17 @@ jobs:
           output-file: sbom.spdx.json
           upload-artifact: false
 
-      - name: Build and push (multi-arch)
+      # Order of the release (S-12): push by digest, attest and sign, verify
+      # both, and only then add the release tags. A failed step stops the job,
+      # so no release tag ever names an unverified digest.
+      - name: Build and push by digest (multi-arch, no tags)
         id: build-push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ai_gateway/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           cache-from: type=gha
@@ -143,6 +145,48 @@ jobs:
         run: |
           cosign sign --yes \
             "${{ env.IMAGE_NAME }}@${{ steps.build-push.outputs.digest }}"
+
+      # The identity is this workflow, in this repository, at the released
+      # tag ref. Both are literals: a fork or a rename fails the release.
+      - name: Verify image signature
+        env:
+          IMAGE_REF: ${{ env.IMAGE_NAME }}@${{ steps.build-push.outputs.digest }}
+        run: |
+          cosign verify \
+            --certificate-identity "https://github.com/mano8/ai-gateway-m8/.github/workflows/docker-publish.yaml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$IMAGE_REF"
+          echo "signature verified: $IMAGE_REF"
+
+      - name: Verify build provenance attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_REF: ${{ env.IMAGE_NAME }}@${{ steps.build-push.outputs.digest }}
+        run: |
+          gh attestation verify "oci://index.docker.io/${IMAGE_REF}" \
+            -R mano8/ai-gateway-m8 \
+            --signer-workflow mano8/ai-gateway-m8/.github/workflows/docker-publish.yaml
+          echo "provenance verified: $IMAGE_REF"
+
+      # `imagetools create` copies the one source index as it is; the read-back
+      # fails the release if a tag names any other digest than the verified one.
+      - name: Add release tags to the verified digest
+        env:
+          DIGEST: ${{ steps.build-push.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          mapfile -t tags <<< "$TAGS"
+          args=()
+          for tag in "${tags[@]}"; do args+=(--tag "$tag"); done
+          docker buildx imagetools create "${args[@]}" "${IMAGE_NAME}@${DIGEST}"
+          for tag in "${tags[@]}"; do
+            tagged="$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')"
+            if [ "$tagged" != "$DIGEST" ]; then
+              echo "$tag names $tagged, not the verified $DIGEST" >&2
+              exit 1
+            fi
+            echo "$tag -> $tagged"
+          done
 
       - name: Upload SBOM to GitHub Release
         env:

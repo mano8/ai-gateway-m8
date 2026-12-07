@@ -1696,21 +1696,29 @@ digest with the fleet's patch layer, carries no pip, runs as `appuser` and
 supports a read-only root filesystem. CI runs `pip-audit`, `bandit`, Trivy
 and hadolint, with every action pinned by commit SHA. Images are published
 only from a published GitHub release, Trivy-gated, with an SPDX SBOM,
-a keyless cosign signature and build-provenance attestations. A production
-deployment pins a released tag or digest, never `latest`, as the
-production template states. The runnable example stacks build the gateway
-from this checkout (`ai-gateway-m8:stack`) until a release exists, and pin
-every other image to an explicit tag.
+a keyless cosign signature and build-provenance attestations. The publish
+workflow pushes the image by digest, signs and attests it, then verifies
+both on that digest: the signature against this repository's publish
+workflow at the released tag ref, and the attestation against the same
+signer workflow. The release tags are added only after both pass, so a
+failed verification fails the release and leaves no release tag on the
+digest. A production deployment pins a released tag or digest, never
+`latest`, as the production template states. The runnable example stacks
+build the gateway from this checkout (`ai-gateway-m8:stack`) until a release
+exists, and pin every other image to an explicit tag.
 
 Tests:
 `test_compose_policy.py::test_the_gateway_is_built_from_this_repository`,
 `test_compose_policy.py::test_every_other_image_is_pinned`,
 `test_repository.py::test_the_dockerfile_never_migrates_and_drops_root`,
 `test_repository.py::test_the_dockerfile_carries_the_debian_patch_layer`,
+`test_repository.py::test_the_release_verifies_signature_and_provenance_before_tagging`,
+`test_repository.py::test_the_release_policy_catches`,
+`test_repository.py::test_every_publish_action_is_pinned_by_commit`,
 `test_service_client_guard.py::test_the_lock_satisfies_the_platform_floor`.
-Proven per release outside the test suite: `cosign verify` and
-`gh attestation verify` on the pushed digest, recorded at the release
-(`T35`).
+Also proven per release outside the test suite: `cosign verify` and
+`gh attestation verify` by hand on the pushed digest, recorded at the
+release (`T35`).
 
 ## Best-practice maps
 
