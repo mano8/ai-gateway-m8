@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The release verifies its own signature and provenance** (`T34f`):
+  `docker-publish.yaml` pushes the image by digest with no tag, signs and
+  attests it, then runs `cosign verify` (this repository's publish workflow
+  at the released tag ref) and `gh attestation verify` (the same signer
+  workflow) on that digest. Only then are the release tags added, and each
+  is read back as that digest. A failed verification fails the release.
+  A repository test holds the order and the pinned identity.
+
 - **External provider destination allowlist** (`T34e`, the §12 decision
   R-3): `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`, a comma list of literal
   lower-case host names (two labels or more; no address, port or wildcard),
