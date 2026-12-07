@@ -26,13 +26,14 @@ from fastapi_m8 import (
 
 from .app.main import api_router as domain_router
 from .controllers.bindings import count_user_bindings
+from .controllers.registry import unlisted_external_providers
 from .controllers.errors import ManagementError, management_error_handler
 from .core.config import Settings, settings
-from .core.deps import auth, clock, credential_store, engine
+from .core.deps import auth, clock, credential_store, destination_policy, engine
 from .core.errors import GatewayError, gateway_error_handler
 from .core.events import make_lifespan_extras
 from .core.meta import install_gateway_meta
-from .core.metrics import SERVICE_CLIENTS_ROTATING
+from .core.metrics import EXTERNAL_PROVIDERS_UNLISTED, SERVICE_CLIENTS_ROTATING
 from .core.spool_check import assert_local_spool
 from .installation import CloneKeys, check_clone_keys, check_installation
 from .scheduler.jobs import expected_jobs
@@ -147,6 +148,25 @@ async def report_service_client_rotations() -> None:
         )
 
 
+async def report_unlisted_external_providers() -> None:
+    """
+    Start-up report: stored external providers the allowlist dropped (T34e).
+
+    Boot is not refused: each such provider is refused before every call with
+    the destination error, and no request is sent. The gauge is a count only
+    (S-11); the provider ids go to the log.
+    """
+    with engine._engine.connect() as connection:
+        unlisted = unlisted_external_providers(connection, destination_policy)
+    EXTERNAL_PROVIDERS_UNLISTED.set(len(unlisted))
+    if unlisted:
+        logger.warning(
+            "external providers %s use a host AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS "
+            "does not list: every call to them is refused",
+            sorted(str(provider_id) for provider_id in unlisted),
+        )
+
+
 def _metrics_response() -> Response:
     """Render the Prometheus exposition."""
     data, content_type = render_metrics()
@@ -216,6 +236,7 @@ def build_app(app_settings: Settings) -> FastAPI:
                 check_installation_identity,
                 check_credential_keys,
                 report_service_client_rotations,
+                report_unlisted_external_providers,
             ],
             configure=configure,
         ),

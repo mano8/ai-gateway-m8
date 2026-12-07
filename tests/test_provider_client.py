@@ -21,7 +21,7 @@ import time
 import traceback
 import zlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import format_datetime
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -351,6 +351,31 @@ def test_an_external_host_resolving_anywhere_private_is_never_contacted(
     )
     assert failure.code is AiErrorCode.PROVIDER_UNREACHABLE and failure.before_send
     assert handler.requests == []
+
+
+def test_a_host_removed_from_the_external_list_is_refused_before_sending() -> None:
+    """T34e: the stored provider stays, its next call is refused, nothing is sent."""
+    stored = endpoint()
+    handler = answering(json_reply({}))
+
+    def client_under(hosts: frozenset[str]) -> ProviderHttpClient:
+        policy = replace(POLICY, external_hosts=hosts)
+        return ProviderHttpClient(
+            stored,
+            policy=policy,
+            limits=LIMITS,
+            breaker=CircuitBreaker(),
+            resolver=Resolver(),
+            transport=httpx.MockTransport(handler),
+        )
+
+    run(call(client_under(frozenset({HOST})), secret=ResolvedSecret(b"k")))
+    assert len(handler.requests) == 1
+    failure = failure_of(
+        call(client_under(frozenset({"other.example"})), secret=ResolvedSecret(b"k"))
+    )
+    assert failure.code is AiErrorCode.PROVIDER_UNREACHABLE and failure.before_send
+    assert len(handler.requests) == 1
 
 
 def test_a_resolution_failure_is_refused_before_sending() -> None:

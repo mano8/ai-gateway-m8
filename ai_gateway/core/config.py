@@ -48,6 +48,7 @@ from .service_clients import (
 )
 from .setting_parsers import (
     parse_capabilities,
+    parse_external_hosts,
     parse_internal_hosts,
     split_list,
     valid_port,
@@ -160,6 +161,8 @@ class Settings(ConsumerServiceSettings):
 
     # ── Provider destinations and client ─────────────────────────────────────
     AI_PROVIDER_ALLOWED_INTERNAL_HOSTS: str | None = None
+    # Literal external host names (T34e); required under production/strict.
+    AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS: str | None = None
     AI_PROVIDER_ALLOWED_EXTERNAL_PORTS: str = "443"
     AI_PROVIDER_TIMEOUT_SECONDS: PositiveInt = 30
     AI_PROVIDER_TOTAL_DEADLINE_SECONDS: PositiveInt = 120
@@ -228,6 +231,7 @@ class Settings(ConsumerServiceSettings):
     _capabilities: frozenset[Capability] = PrivateAttr()
     _internal_hosts: frozenset[tuple[str, int]] = PrivateAttr()
     _external_ports: frozenset[int] = PrivateAttr()
+    _external_hosts: frozenset[str] | None = PrivateAttr(default=None)
     _kek: KeyMaterial | None = PrivateAttr(default=None)
     _previous_keks: tuple[KeyMaterial, ...] = PrivateAttr(default=())
     _fingerprint_key: KeyMaterial | None = PrivateAttr(default=None)
@@ -271,6 +275,11 @@ class Settings(ConsumerServiceSettings):
     def external_ports(self) -> frozenset[int]:
         """The ports an ``external`` provider may use."""
         return self._external_ports
+
+    @property
+    def external_hosts(self) -> frozenset[str] | None:
+        """The host names an ``external`` provider may use; ``None``: any."""
+        return self._external_hosts
 
     @property
     def deployment_id(self) -> str:
@@ -366,6 +375,19 @@ class Settings(ConsumerServiceSettings):
         if not ports:
             raise ValueError("AI_PROVIDER_ALLOWED_EXTERNAL_PORTS lists no port")
         self._external_ports = frozenset(valid_port(p) for p in ports)
+        self._external_hosts = parse_external_hosts(
+            self.AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS
+        )
+        return self
+
+    @model_validator(mode="after")
+    def _require_external_hosts(self) -> Settings:
+        """T34e: production and strict mode name every external destination."""
+        if self.is_production and self.AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS is None:
+            raise ValueError(
+                "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS must be set under production "
+                "or strict mode (a list of host names, or 'none')"
+            )
         return self
 
     @model_validator(mode="after")

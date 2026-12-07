@@ -173,6 +173,9 @@ ADMISSION_LIMITS = {
     "AI_MAX_INFLIGHT_PER_CLIENT": "32",
 }
 
+#: Production and strict mode also name every external destination (T34e).
+PRODUCTION_DESTINATIONS = {"AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS": "api.example.com"}
+
 
 # The environment must be complete before ``ai_gateway`` is imported.
 import auth_sdk_m8.utils.paths as _paths_mod  # noqa: E402

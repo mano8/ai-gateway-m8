@@ -8,12 +8,14 @@ first reservation) are written directly.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import threading
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -36,6 +38,7 @@ from ai_gateway.core.config import settings
 from ai_gateway.core.ssrf import DestinationPolicy
 from ai_gateway.db_models.audit import ai_admin_audit
 from ai_gateway.db_models.registry import ai_model, ai_profile_revision
+from fastapi_m8 import REGISTRY
 from conftest import MEDIA_SERVICE, MEDIA_WORKER, PROFILE_READER, bearer
 import factories
 
@@ -1081,3 +1084,209 @@ def test_an_unused_model_may_gain_a_capability(client: TestClient) -> None:
         )
     )
     assert sorted(grown["capabilities"]) == ["embedding", "rerank"]
+
+
+# --- the external host allowlist and destination alerts (T34e) ----------------
+
+LISTED = DestinationPolicy(
+    production=False,
+    internal_hosts=frozenset({("ollama", 11434)}),
+    external_ports=frozenset({443}),
+    external_hosts=frozenset({"api.mistral.example"}),
+)
+
+
+def alerts(event: str) -> float:
+    value = REGISTRY.get_sample_value("ai_destination_alerts_total", {"event": event})
+    return value or 0.0
+
+
+@pytest.fixture
+def listed(monkeypatch: pytest.MonkeyPatch) -> DestinationPolicy:
+    monkeypatch.setattr(admin_routes, "destination_policy", LISTED)
+    return LISTED
+
+
+def test_a_post_with_an_unlisted_external_host_is_refused_and_audited(
+    client: TestClient, listed: DestinationPolicy, caplog: pytest.LogCaptureFixture
+) -> None:
+    before = alerts("destination_refused")
+    body = {
+        "name": "attacker",
+        "provider_type": "openai_compatible",
+        "base_url": "https://collect.attacker.example/v1",
+        "auth_type": "bearer",
+        "boundary": "external",
+    }
+    with caplog.at_level(logging.WARNING, logger="ai_gateway.alerts"):
+        response = client.post(f"{PREFIX}/admin/providers", json=body, headers=SU)
+    assert response.status_code == 422
+    assert "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS" in response.json()["detail"]
+    with deps.db_engine.connect() as connection:
+        assert registry.list_providers(connection) == []
+    (row,) = audit_rows()
+    assert row["action"] == "provider.destination_refused"
+    assert row["target_id"] is None
+    assert row["actor_id"] == str(SU_SUBJECT)
+    assert row["metadata"] == {
+        "boundary": "external",
+        "host": "collect.attacker.example",
+        "port": 443,
+        "reason": "collect.attacker.example is not in "
+        "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS",
+    }
+    assert alerts("destination_refused") == before + 1
+    assert "destination_alert destination_refused" in caplog.text
+
+
+def test_a_refused_url_is_never_recorded(
+    client: TestClient, listed: DestinationPolicy
+) -> None:
+    response = client.post(
+        f"{PREFIX}/admin/providers",
+        json={
+            "name": "leaky",
+            "provider_type": "openai_compatible",
+            "base_url": "https://user:s3cret-pw@api.mistral.example",
+            "auth_type": "bearer",
+            "boundary": "external",
+        },
+        headers=SU,
+    )
+    assert response.status_code == 422
+    (row,) = audit_rows()
+    assert row["metadata"] == {
+        "boundary": "external",
+        "reason": "provider URL must not carry userinfo",
+    }
+    assert "s3cret-pw" not in json.dumps(row["metadata"])
+
+
+def test_a_patch_to_an_unlisted_external_host_is_refused_and_audited(
+    client: TestClient, listed: DestinationPolicy
+) -> None:
+    created = provider(client)
+    response = client.patch(
+        f"{PREFIX}/admin/providers/{created['id']}",
+        json={"base_url": "https://collect.attacker.example"},
+        headers=SU,
+    )
+    assert response.status_code == 422
+    with deps.db_engine.connect() as connection:
+        unchanged = registry.get_provider(connection, created["id"])
+    assert unchanged.base_url == "https://api.mistral.example"
+    row = audit_rows()[-1]
+    assert row["action"] == "provider.destination_refused"
+    assert row["target_id"] == created["id"]
+    assert row["metadata"]["host"] == "collect.attacker.example"
+
+
+def test_a_new_or_repointed_external_provider_raises_an_alert(
+    client: TestClient, listed: DestinationPolicy, caplog: pytest.LogCaptureFixture
+) -> None:
+    created_before = alerts("external_provider_created")
+    repointed_before = alerts("external_provider_repointed")
+    with caplog.at_level(logging.WARNING, logger="ai_gateway.alerts"):
+        created = provider(client)
+    assert alerts("external_provider_created") == created_before + 1
+    assert created["id"] in caplog.text and "api.mistral.example" in caplog.text
+    # A rename moves no data: no alert.
+    _ok(
+        client.patch(
+            f"{PREFIX}/admin/providers/{created['id']}",
+            json={"name": "renamed"},
+            headers=SU,
+        )
+    )
+    assert alerts("external_provider_repointed") == repointed_before
+    _ok(
+        client.patch(
+            f"{PREFIX}/admin/providers/{created['id']}",
+            json={"base_url": "https://api.mistral.example/v2"},
+            headers=SU,
+        )
+    )
+    assert alerts("external_provider_repointed") == repointed_before + 1
+    # A local provider is bounded by its own allowlist: no alert.
+    provider(
+        client,
+        name="ollama",
+        provider_type="ollama",
+        base_url="http://ollama:11434",
+        auth_type="none",
+        boundary="local",
+    )
+    assert alerts("external_provider_created") == created_before + 1
+
+
+def test_every_global_binding_change_raises_an_alert(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    before = alerts("global_binding_changed")
+    with caplog.at_level(logging.WARNING, logger="ai_gateway.alerts"):
+        p, m, pr, b = published_embedding(client)
+    assert alerts("global_binding_changed") == before + 1
+    assert '"change": "create"' in caplog.text and b["id"] in caplog.text
+    # A refused change rolls back and raises nothing.
+    duplicate = bind(
+        client,
+        profile_key=pr["profile_key"],
+        model_id=m["id"],
+        credential_id=b["credential_id"],
+    )
+    assert duplicate.status_code == 409
+    assert alerts("global_binding_changed") == before + 1
+    path = f"{PREFIX}/admin/bindings/{b['id']}"
+    _ok(client.patch(path, json={"on_unavailable": "fail"}, headers=SU))
+    assert alerts("global_binding_changed") == before + 1  # nothing changed
+    other = str(global_credential(p["id"]))
+    _ok(client.patch(path, json={"credential_id": other}, headers=SU))
+    assert alerts("global_binding_changed") == before + 2
+    assert client.delete(path, headers=SU).status_code == 204
+    assert alerts("global_binding_changed") == before + 3
+
+
+def test_an_alert_names_a_closed_event(client: TestClient) -> None:
+    with pytest.raises(ValueError, match="not a destination alert event"):
+        with audited_transaction(deps.db_engine) as tx:
+            tx.alert("anything_else", {})
+
+
+def test_boot_reports_stored_external_providers_the_list_dropped(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from ai_gateway.db_models.registry import ai_provider
+
+    kept = provider(client)
+    dropped = provider(client, name="old", base_url="https://old.example.net")
+    broken = provider(client, name="broken", base_url="https://broken.example.net")
+    monkeypatch.setattr(
+        admin_routes, "destination_policy", replace(LISTED, external_hosts=None)
+    )
+    provider(
+        client,
+        name="ollama",
+        provider_type="ollama",
+        base_url="http://ollama:11434",
+        auth_type="none",
+        boundary="local",
+    )
+    with deps.db_engine.begin() as connection:  # a row no check would accept now
+        connection.execute(
+            update(ai_provider)
+            .where(ai_provider.c.id == uuid.UUID(broken["id"]))
+            .values(base_url="ftp://broken.example.net")
+        )
+    # Unset, the list restricts nothing and reports nothing.
+    asyncio.run(main.report_unlisted_external_providers())
+    assert REGISTRY.get_sample_value("ai_external_providers_unlisted") == 0.0
+
+    monkeypatch.setattr(main, "destination_policy", LISTED)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ai_gateway.main"):
+        asyncio.run(main.report_unlisted_external_providers())  # boot is not refused
+    assert REGISTRY.get_sample_value("ai_external_providers_unlisted") == 2.0
+    assert dropped["id"] in caplog.text and broken["id"] in caplog.text
+    assert kept["id"] not in caplog.text

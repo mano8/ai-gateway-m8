@@ -145,6 +145,28 @@ def _check_on_unavailable(scope: Scope, value: str) -> None:
         raise Invalid("a global binding has no scope to fall through to")
 
 
+def _alert_global(
+    tx: AuditedTransaction,
+    actor: Actor,
+    scope: Scope,
+    binding_id: uuid.UUID,
+    change: str,
+    profile_key: str,
+) -> None:
+    """A global binding points platform keys' data: alert on every change (T34e)."""
+    if scope.scope_type is not ScopeType.GLOBAL:
+        return
+    tx.alert(
+        "global_binding_changed",
+        {
+            "actor_id": actor.id,
+            "binding_id": binding_id,
+            "change": change,
+            "profile_key": profile_key,
+        },
+    )
+
+
 def _audited(row: Row, profile_key: str) -> dict[str, object]:
     return {
         "profile_key": profile_key,
@@ -194,6 +216,7 @@ def create_binding(
         raise Conflict("this scope already binds the profile")
     metadata = {**scope.audit(), "after": _audited(values, body.profile_key)}
     tx.admin(actor, "binding.create", "binding", values["id"], metadata)
+    _alert_global(tx, actor, scope, values["id"], "create", body.profile_key)
     return get_binding(tx.connection, scope, values["id"])
 
 
@@ -249,6 +272,7 @@ def update_binding(
             "changed": changed,
         }
         tx.admin(actor, "binding.update", "binding", binding_id, metadata)
+        _alert_global(tx, actor, scope, binding_id, "update", row["profile_key"])
     return get_binding(tx.connection, scope, binding_id)
 
 
@@ -262,6 +286,7 @@ def delete_binding(
     )
     metadata = {**scope.audit(), "before": _audited(row, row["profile_key"])}
     tx.admin(actor, "binding.delete", "binding", binding_id, metadata)
+    _alert_global(tx, actor, scope, binding_id, "delete", row["profile_key"])
 
 
 def sync_credential_status(connection: Connection, credential_id: uuid.UUID) -> int:

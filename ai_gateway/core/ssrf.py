@@ -12,10 +12,13 @@ Rules, in this order:
 2. Always blocked, whatever the boundary and before any allowlist: loopback,
    link-local (``169.254.169.254`` included), multicast, reserved and
    unspecified addresses.
-3. ``external`` providers: every answer must be globally routable
-   (``is_global`` — RFC 1918, ULA and CGNAT ``100.64.0.0/10`` are refused),
-   the port must be 443 or listed in ``AI_PROVIDER_ALLOWED_EXTERNAL_PORTS``,
-   and HTTPS is required under ``production``/strict.
+3. ``external`` providers: when ``AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`` is
+   set (always under ``production``/strict), the normalised host must be one
+   of its literal names, so a literal address is never accepted (T34e);
+   every answer must be globally routable (``is_global`` — RFC 1918, ULA and
+   CGNAT ``100.64.0.0/10`` are refused), the port must be 443 or listed in
+   ``AI_PROVIDER_ALLOWED_EXTERNAL_PORTS``, and HTTPS is required under
+   ``production``/strict.
 4. ``local`` providers: the ``(name, port)`` pair must be listed in
    ``AI_PROVIDER_ALLOWED_INTERNAL_HOSTS``; only that pair is exempt from the
    private-address rule, never from rule 2. Plain ``http`` stays allowed
@@ -60,15 +63,24 @@ class DestinationPolicy:
     production: bool
     internal_hosts: frozenset[tuple[str, int]]
     external_ports: frozenset[int]
+    #: The literal host names an ``external`` provider may use (T34e);
+    #: ``None`` (unset, never under production/strict) restricts no host.
+    external_hosts: frozenset[str] | None = None
 
     @classmethod
     def from_settings(cls, settings: object) -> DestinationPolicy:
         """Build the policy from gateway ``Settings``."""
+        hosts = getattr(settings, "external_hosts")
         return cls(
             production=bool(getattr(settings, "is_production")),
             internal_hosts=frozenset(getattr(settings, "internal_hosts")),
             external_ports=frozenset(getattr(settings, "external_ports")),
+            external_hosts=None if hosts is None else frozenset(hosts),
         )
+
+    def external_host_listed(self, host: str) -> bool:
+        """Whether an ``external`` provider may use the normalised ``host``."""
+        return self.external_hosts is None or host in self.external_hosts
 
 
 @dataclass(frozen=True)
@@ -190,6 +202,10 @@ def check_static(
                 "AI_PROVIDER_ALLOWED_INTERNAL_HOSTS"
             )
         return target
+    if not policy.external_host_listed(target.host):
+        raise DestinationError(
+            f"{target.host} is not in AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS"
+        )
     if target.port not in policy.external_ports:
         raise DestinationError(
             f"port {target.port} is not in AI_PROVIDER_ALLOWED_EXTERNAL_PORTS"

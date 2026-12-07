@@ -6,6 +6,9 @@ every write. ``boundary`` never changes; ``base_url``, ``provider_type``,
 ``auth_type`` and ``auth_header_name`` freeze once the provider was first
 used — its first credential or its first outbound request — and the
 operator then creates a new row. ``enabled = false`` is the emergency stop.
+A refused destination is audited in its own transaction
+(``provider.destination_refused``), and a new ``external`` provider or a
+repointed one raises an alert once it commits (T34e).
 
 **Models** (C-07). ``execution_identity = h(provider_id, external_model_id,
 model_revision)`` is derived, never supplied. Once a reservation used the
@@ -57,7 +60,12 @@ from ai_gateway.core.identities import (
     execution_config_hash,
     execution_identity,
 )
-from ai_gateway.core.ssrf import DestinationError, DestinationPolicy, check_static
+from ai_gateway.core.ssrf import (
+    DestinationError,
+    DestinationPolicy,
+    check_static,
+    parse_target,
+)
 from ai_gateway.db_models.credentials import ai_credential
 from ai_gateway.db_models.registry import (
     ai_model,
@@ -165,11 +173,99 @@ def _update(
 # --- providers -----------------------------------------------------------------
 
 
-def _check_destination(url: str, boundary: str, policy: DestinationPolicy) -> None:
+class DestinationRefused(Invalid):
+    """
+    A provider ``base_url`` the destination guard refused (S-02, T34e).
+
+    ``audit`` holds what the refusal row records: the boundary, the reason
+    and the normalised host and port when the URL parses. The URL itself is
+    never recorded, since a refused one may carry userinfo.
+    """
+
+    def __init__(
+        self, reason: str, url: str, boundary: str, provider_id: uuid.UUID | None
+    ) -> None:
+        super().__init__(reason)
+        self.provider_id = provider_id
+        self.audit: dict[str, object] = {"boundary": boundary, "reason": reason}
+        try:
+            target = parse_target(url, ProviderBoundary(boundary))
+        except DestinationError:
+            return
+        self.audit.update(host=target.host, port=target.port)
+
+
+def _check_destination(
+    url: str,
+    boundary: str,
+    policy: DestinationPolicy,
+    provider_id: uuid.UUID | None = None,
+) -> None:
     try:
         check_static(url, ProviderBoundary(boundary), policy)
     except DestinationError as exc:
-        raise Invalid(str(exc)) from None
+        raise DestinationRefused(str(exc), url, boundary, provider_id) from None
+
+
+def record_refusal(
+    tx: AuditedTransaction, actor: Actor, refused: DestinationRefused
+) -> None:
+    """Audit a refused destination and raise its alert (T34e)."""
+    tx.admin(
+        actor,
+        "provider.destination_refused",
+        "provider",
+        refused.provider_id,
+        refused.audit,
+    )
+    tx.alert(
+        "destination_refused",
+        {"actor_id": actor.id, "provider_id": refused.provider_id, **refused.audit},
+    )
+
+
+def _alert_external(tx: AuditedTransaction, actor: Actor, event: str, row: Row) -> None:
+    """A new ``external`` destination: an alert, not only an audit row."""
+    if row["boundary"] != ProviderBoundary.EXTERNAL.value:
+        return
+    target = parse_target(row["base_url"], ProviderBoundary.EXTERNAL)
+    tx.alert(
+        event,
+        {
+            "actor_id": actor.id,
+            "provider_id": row["id"],
+            "host": target.host,
+            "port": target.port,
+        },
+    )
+
+
+def unlisted_external_providers(
+    connection: Connection, policy: DestinationPolicy
+) -> list[uuid.UUID]:
+    """
+    Stored ``external`` providers whose host the allowlist no longer names.
+
+    Each is refused before every call; boot only reports them (T34e). A
+    stored URL that no longer parses counts as unlisted, since it is refused
+    too.
+    """
+    if policy.external_hosts is None:
+        return []
+    rows = connection.execute(
+        sa.select(ai_provider.c.id, ai_provider.c.base_url)
+        .where(ai_provider.c.boundary == ProviderBoundary.EXTERNAL.value)
+        .order_by(ai_provider.c.id)
+    ).all()
+    unlisted = []
+    for provider_id, base_url in rows:
+        try:
+            host = parse_target(base_url, ProviderBoundary.EXTERNAL).host
+        except DestinationError:
+            host = None
+        if host is None or not policy.external_host_listed(host):
+            unlisted.append(provider_id)
+    return unlisted
 
 
 def _check_header(provider: Row) -> None:
@@ -219,6 +315,7 @@ def create_provider(
     _check_destination(body.base_url, body.boundary.value, policy)
     row = _insert(tx.connection, ai_provider, {"id": uuid.uuid4(), **_fields(body)})
     tx.admin(actor, "provider.create", "provider", row["id"], {"after": _audited(row)})
+    _alert_external(tx, actor, "external_provider_created", row)
     return ProviderAdmin.model_validate(dict(row))
 
 
@@ -242,7 +339,7 @@ def update_provider(
     merged = {**row, **changes}
     _check_header(merged)
     if "base_url" in changes:
-        _check_destination(merged["base_url"], row["boundary"], policy)
+        _check_destination(merged["base_url"], row["boundary"], policy, provider_id)
     if not changes:
         return ProviderAdmin.model_validate(dict(row))
     updated = _update(
@@ -255,6 +352,8 @@ def update_provider(
         provider_id,
         {"changed": _diff(row, changes)},
     )
+    if "base_url" in changes:
+        _alert_external(tx, actor, "external_provider_repointed", updated)
     return ProviderAdmin.model_validate(dict(updated))
 
 
@@ -582,6 +681,7 @@ __all__ = [
     "CURRENT_REVISION",
     "MODEL_IDENTITY",
     "PROVIDER_ENDPOINT",
+    "DestinationRefused",
     "create_model",
     "create_profile",
     "create_provider",
@@ -592,6 +692,8 @@ __all__ = [
     "list_profiles",
     "list_providers",
     "list_revisions",
+    "record_refusal",
+    "unlisted_external_providers",
     "update_model",
     "update_profile",
     "update_provider",

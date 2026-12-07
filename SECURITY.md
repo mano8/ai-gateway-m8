@@ -202,12 +202,26 @@ model identities freeze at first use, and a database trigger enforces it
 when the controller is bypassed. `restricted` can never be widened past the
 context's own BYOK. Every change is audited.
 
-**Residual:** the superuser is trusted to decide which providers exist and
-where global bindings point. A malicious superuser can register an
-attacker's external provider and bind it globally; data that policy lets
-reach a global platform key (`public`, and `internal` only if an operator
-widened it) then goes there. The change is audited and mirrored to the log
-sink.
+Where data may go is the deployment's configuration, not a session's
+(`T34e`). An `external` provider's host must be one of the literal names in
+`AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`, the external counterpart of
+`AI_PROVIDER_ALLOWED_INTERNAL_HOSTS`. The list is required under production
+and strict mode. An unlisted host is refused when it is written, and again
+before every call. A refused write is audited
+(`provider.destination_refused`). A new external provider, a repointed one,
+any global binding change and every refused destination also raise an
+alert, not only an audit row: `ai_destination_alerts{event}` and a warning
+on the `ai_gateway.alerts` logger.
+
+**Residual:** the superuser still decides which listed providers exist and
+where global bindings point. Adding a destination now needs access to the
+deployment's configuration, not only a superuser session: a stolen session
+alone can no longer send data to a host the operator did not list. Someone
+who holds both can still register an attacker's host and bind it globally;
+data that policy lets reach a global platform key (`public`, and `internal`
+only if an operator widened it) then goes there. The change is audited,
+alerted and mirrored to the log sink. The residual cannot disappear
+entirely, because someone must decide where data may go.
 
 ### A second replica
 
@@ -894,6 +908,11 @@ DNS answer, before each call (`ai_gateway/core/ssrf.py`):
 - loopback, link-local (including `169.254.169.254`), multicast, reserved and
   unspecified addresses are refused for every provider, before any allowlist;
   IPv4-mapped IPv6 is normalised first;
+- an `external` provider's host must be one of the literal names in
+  `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS` when it is set, and it is required
+  under production/strict (`T34e`). Entries are lower-case names of two
+  labels or more, never an address, a port or a wildcard; `none` alone lists
+  no host. A literal-address `base_url` is then never an external host;
 - an `external` provider needs globally routable answers only (RFC 1918, ULA
   and CGNAT are refused), port 443 or a listed port, and HTTPS under
   production/strict;
@@ -902,6 +921,12 @@ DNS answer, before each call (`ai_gateway/core/ssrf.py`):
   private-address rule;
 - userinfo, query and fragment are refused; names are compared after IDNA
   normalisation.
+
+A host dropped from `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS` leaves its stored
+providers in place. Boot is not refused. Start-up counts them in
+`ai_external_providers_unlisted`, with no label, and logs their ids. Every
+call to them is refused with the destination error before a request is
+sent.
 
 These rules bind the gateway's own code only: code running inside a
 compromised gateway is not constrained by them (*Code execution in the
@@ -962,6 +987,15 @@ Tests:
 `test_ssrf.py::test_every_answer_must_pass`,
 `test_ssrf.py::test_local_providers_need_an_allowlisted_name_and_port`,
 `test_ssrf.py::test_external_port_allowlist`,
+`test_ssrf.py::test_an_unlisted_external_host_is_refused_at_write_and_call_time`,
+`test_ssrf.py::test_with_the_list_set_a_literal_address_is_never_an_external_host`,
+`test_settings_refusals.py::test_external_hosts_must_be_literal_names`,
+`test_settings_refusals.py::test_external_hosts_are_required_under_production`,
+`test_registry.py::test_a_post_with_an_unlisted_external_host_is_refused_and_audited`,
+`test_registry.py::test_a_patch_to_an_unlisted_external_host_is_refused_and_audited`,
+`test_registry.py::test_a_refused_url_is_never_recorded`,
+`test_registry.py::test_boot_reports_stored_external_providers_the_list_dropped`,
+`test_provider_client.py::test_a_host_removed_from_the_external_list_is_refused_before_sending`,
 `test_ssrf.py::test_malformed_urls_are_refused`,
 `test_ssrf.py::test_rebinding_between_check_and_connect_is_the_recorded_residual`,
 `test_registry.py::test_a_reserved_or_routing_header_name_is_refused`,
@@ -1091,7 +1125,12 @@ and role, the target, and before/after values, never a secret, within the
 table's 4 KiB bound: long values are replaced by their SHA-256. After the
 commit, each row is also logged as one `ai_gateway.audit` event, so a restore
 that rewinds `ai_db` does not erase the record of later changes. A change
-that rolls back is not logged. The runtime role can insert and read audit
+that rolls back is not logged. A change to where data may go also raises an
+alert after its commit (`T34e`): a new or repointed external provider, a
+global binding created, changed or deleted, and a refused destination, whose
+own audit row is written in a separate transaction because the refused
+write rolls back. Each alert increments `ai_destination_alerts{event}` and
+logs one warning on `ai_gateway.alerts`. The runtime role can insert and read audit
 rows but never update or delete them.
 
 Readers and `profiles:read` service clients see the published profiles only:
@@ -1101,7 +1140,8 @@ credential, a provider or its `base_url`.
 
 Metrics are declared in one module (`ai_gateway/core/metrics.py`) and every
 label is a member of a closed vocabulary: a capability, a provider type, a
-stored status, an error code, a backend, a scope type or a table name. No
+stored status, an error code, a backend, a scope type, a table name or an
+alert event. No
 collector is labelled with a user, tenant, client, filename, query, model
 input or key material; `tests/test_metrics.py` fails on any metric family or
 label not named in the allowlist and asserts a canary absent from the
@@ -1119,6 +1159,9 @@ Tests:
 `test_registry.py::test_provider_crud_is_audited_with_its_actor`,
 `test_registry.py::test_audit_events_are_logged_only_after_the_commit`,
 `test_registry.py::test_audit_metadata_is_bounded`,
+`test_registry.py::test_a_new_or_repointed_external_provider_raises_an_alert`,
+`test_registry.py::test_every_global_binding_change_raises_an_alert`,
+`test_registry.py::test_an_alert_names_a_closed_event`,
 `test_registry.py::test_readers_see_identities_never_a_credential_or_base_url`,
 `test_schema.py::test_the_runtime_role_cannot_rewrite_the_audit_trail`,
 `test_schema.py::test_audit_metadata_is_capped_at_4_kib`,

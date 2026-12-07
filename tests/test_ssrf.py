@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from ai_sdk_m8.schemas import ProviderBoundary
 
@@ -174,6 +176,71 @@ def test_external_port_allowlist() -> None:
 
 def test_a_global_external_address_is_accepted() -> None:
     assert check_resolved("https://8.8.8.8/", EXTERNAL, PROD)[0].is_global
+
+
+# --- the external host allowlist (T34e) --------------------------------------------
+
+
+LISTED = DestinationPolicy(
+    production=True,
+    internal_hosts=HOSTS,
+    external_ports=frozenset({443}),
+    external_hosts=frozenset({"api.example.com", "xn--bcher-kva.example"}),
+)
+NO_EXTERNAL = DestinationPolicy(True, HOSTS, frozenset({443}), frozenset())
+
+
+def test_policy_from_settings_reads_the_external_hosts() -> None:
+    listed = SimpleNamespace(
+        is_production=True,
+        internal_hosts=frozenset(),
+        external_ports=frozenset({443}),
+        external_hosts=frozenset({"api.example.com"}),
+    )
+    policy = DestinationPolicy.from_settings(listed)
+    assert policy.external_hosts == {"api.example.com"}
+    assert DestinationPolicy.from_settings(settings).external_hosts is None
+
+
+def test_an_unlisted_external_host_is_refused_at_write_and_call_time() -> None:
+    assert check_static("https://API.Example.com./v1", EXTERNAL, LISTED).port == 443
+    assert check_static("https://bücher.example", EXTERNAL, LISTED)
+    for check in (
+        lambda: check_static("https://evil.example.net", EXTERNAL, LISTED),
+        lambda: check_resolved(
+            "https://evil.example.net", EXTERNAL, LISTED, answers("93.184.216.34")
+        ),
+        lambda: check_static("https://api.example.com.evil.net", EXTERNAL, LISTED),
+        lambda: check_static("https://example.com", EXTERNAL, LISTED),
+    ):
+        with pytest.raises(
+            DestinationError, match="not in AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS"
+        ):
+            check()
+
+
+def test_a_listed_external_host_still_passes_every_other_rule() -> None:
+    with pytest.raises(DestinationError, match="non-global"):
+        check_resolved("https://api.example.com", EXTERNAL, LISTED, answers("10.0.0.5"))
+    with pytest.raises(DestinationError, match="EXTERNAL_PORTS"):
+        check_static("https://api.example.com:8443", EXTERNAL, LISTED)
+    with pytest.raises(DestinationError, match="https"):
+        check_static("http://api.example.com:443", EXTERNAL, LISTED)
+
+
+def test_with_the_list_set_a_literal_address_is_never_an_external_host() -> None:
+    with pytest.raises(
+        DestinationError, match="not in AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS"
+    ):
+        check_static("https://8.8.8.8", EXTERNAL, LISTED)
+
+
+def test_none_allows_no_external_host_and_leaves_local_alone() -> None:
+    with pytest.raises(
+        DestinationError, match="not in AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS"
+    ):
+        check_static("https://api.example.com", EXTERNAL, NO_EXTERNAL)
+    assert check_static("http://ollama:11434", LOCAL, NO_EXTERNAL).host == "ollama"
 
 
 # --- local providers ----------------------------------------------------------------
