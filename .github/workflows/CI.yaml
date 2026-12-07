@@ -121,6 +121,21 @@ jobs:
       - name: Run tests
         run: pytest --cov-report=xml
 
+      - name: Upload coverage to Codecov
+        if: matrix.python-version == '3.12' && github.actor != 'dependabot[bot]'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          verbose: true
+
+      - name: Upload coverage to Codacy
+        if: matrix.python-version == '3.12' && github.actor != 'dependabot[bot]'
+        uses: codacy/codacy-coverage-reporter-action@89d6c85cfafaec52c72b6c5e8b2878d33104c699 # v1
+        with:
+          project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
+          coverage-reports: coverage.xml
+
   test-shipped-lock:
     name: Tests against the shipped prod lock
     runs-on: ubuntu-latest
