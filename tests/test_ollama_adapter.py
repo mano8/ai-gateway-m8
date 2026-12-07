@@ -543,7 +543,7 @@ def test_the_probe_reads_the_listing() -> None:
         )
 
     async def probe() -> None:
-        async with factory.client(ProviderEndpoint.from_row(row)) as http:
+        async with factory.client(ProviderEndpoint.from_row(dict(row))) as http:
             await OLLAMA.probe(http, None, Deadline.after(5))
 
     run(probe())

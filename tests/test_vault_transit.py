@@ -18,7 +18,7 @@ import os
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import pytest
@@ -68,10 +68,10 @@ class StubVault(requests.adapters.BaseAdapter):
     def rotate(self) -> None:
         self.versions[max(self.versions) + 1] = os.urandom(32)
 
-    def send(
+    def send(  # type: ignore[override]
         self, request: requests.PreparedRequest, **kwargs: Any
-    ) -> requests.Response:  # type: ignore[override]
-        body = json.loads(request.body) if request.body else {}
+    ) -> requests.Response:
+        body = json.loads(cast(str | bytes, request.body)) if request.body else {}
         path = urlsplit(request.url or "").path
         self.calls.append(
             {

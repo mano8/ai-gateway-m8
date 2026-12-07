@@ -820,7 +820,7 @@ def test_a_malicious_error_body_never_reaches_the_failure_or_the_logs(
         )
         texts += [str(failure), repr(failure), *map(str, failure.args)]
         texts.append("".join(traceback.format_exception(failure)))
-        texts.append(error_response(gateway_error(failure)).body.decode())
+        texts.append(bytes(error_response(gateway_error(failure)).body).decode())
     texts.append(caplog.text)
     for form in _forms(CANARY):
         assert all(form not in text for text in texts), form
@@ -1089,6 +1089,7 @@ def test_the_default_transport_verifies_tls_and_ignores_the_environment(
     transport = inner._transport
     assert isinstance(transport, httpx.AsyncHTTPTransport)
     context = transport._pool._ssl_context
+    assert context is not None
     assert context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
     assert client.endpoint.base_url == f"https://{HOST}"
     run(client.aclose())
@@ -1234,7 +1235,7 @@ def test_the_public_error_carries_the_typed_fields_only() -> None:
         metadata={"retryable": True},
     )
     response = error_response(gateway_error(failure))
-    body = json.loads(response.body)
+    body = json.loads(bytes(response.body))
     assert response.status_code == 429 and response.headers["retry-after"] == "30"
     assert set(body) == {
         "code",

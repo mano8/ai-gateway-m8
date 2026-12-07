@@ -243,7 +243,8 @@ def make_binding(
     return binding_id
 
 
-def update(table: sa.Table, row_id: uuid.UUID, **values: Any) -> None:
+def update(table: sa.Table, row_id: uuid.UUID | None, **values: Any) -> None:
+    assert row_id is not None
     with as_owner() as c:
         c.execute(sa.update(table).where(table.c.id == row_id).values(**values))
 
@@ -294,7 +295,7 @@ def principal(
     data_class: DataClass = DataClass.INTERNAL,
     tenant_id: str | None = None,
     user_id: str | None = None,
-    **claims: object,
+    **claims: Any,
 ) -> JobContextPrincipal:
     """A context minted by media-service and verified as the guard would."""
     token = mint(

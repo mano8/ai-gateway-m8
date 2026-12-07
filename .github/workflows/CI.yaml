@@ -48,7 +48,7 @@ jobs:
         run: pip install -r ai_gateway/requirements_dev.txt
 
       - name: Type check ai_gateway
-        run: mypy ai_gateway --ignore-missing-imports
+        run: mypy ai_gateway tests --ignore-missing-imports
 
   security:
     runs-on: ubuntu-latest

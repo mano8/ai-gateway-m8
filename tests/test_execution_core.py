@@ -564,8 +564,8 @@ def test_two_gateway_processes_share_one_budget_exactly() -> None:
         )
         processes.append((process, json.dumps(payload)))
     counts: dict[str, int] = {}
-    for process, payload in processes:
-        out, err = process.communicate(payload, timeout=120)
+    for process, sent in processes:
+        out, err = process.communicate(sent, timeout=120)
         assert process.returncode == 0, err[-2000:]
         for outcome, count in json.loads(out.strip().splitlines()[-1]).items():
             counts[outcome] = counts.get(outcome, 0) + count
@@ -1294,6 +1294,7 @@ def test_a_binding_repointed_before_the_material_fetch_fetches_the_recorded_vers
             embed_job(w.profile_key),
         )
     )
+    assert w.credential_id is not None
     assert store.fetched == [(w.credential_id, 1)]
     assert adapter.calls[0].secret == f"sk-{w.credential_id.hex}"
 

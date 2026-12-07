@@ -13,6 +13,8 @@ import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from pydantic import JsonValue
+
 import httpx
 import pytest
 from ai_sdk_m8.schemas import Capability, DataClass, ProviderBoundary
@@ -519,7 +521,7 @@ def test_the_dialect_refuses(schema: Any) -> None:
 
 
 def test_the_dialect_accepts_its_keywords_and_validates_by_type() -> None:
-    schema = {
+    schema: dict[str, JsonValue] = {
         "type": "object",
         "description": "an invoice",
         "properties": {
@@ -537,7 +539,7 @@ def test_the_dialect_accepts_its_keywords_and_validates_by_type() -> None:
     }
     _check(schema)
     validate = validator(schema)
-    good = {
+    good: dict[str, JsonValue] = {
         "n": 1.5,
         "i": 3,
         "b": False,
@@ -550,7 +552,7 @@ def test_the_dialect_accepts_its_keywords_and_validates_by_type() -> None:
         "free": "extra allowed",
     }
     assert validate(good) == good
-    for bad in (
+    bads: tuple[JsonValue, ...] = (
         {"n": 0.1},
         {"n": "1"},
         {"n": True},
@@ -570,10 +572,11 @@ def test_the_dialect_accepts_its_keywords_and_validates_by_type() -> None:
         {"tags": "a"},
         {"ref": []},
         [],
-    ):
+    )
+    for bad in bads:
         with pytest.raises(ProviderFailure):
-            validate(bad)  # type: ignore[arg-type]
-    date_only = {
+            validate(bad)
+    date_only: dict[str, JsonValue] = {
         "type": "object",
         "properties": {"d": {"type": "string", "format": "date"}},
     }

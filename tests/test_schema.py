@@ -1499,18 +1499,20 @@ def test_the_ocr_options_are_recorded_by_spooled_and_frozen_after(
             spool_file_created=True,
             spool_expires_at=now + timedelta(minutes=5),
         )
-    for change in (
+    changes: tuple[dict[str, Any], ...] = (
         {"ocr_options": {"pages": [1]}},
         {"expected_execution_identity": "r2"},
-    ):
-        refused(
-            runtime,
-            lambda c, change=change: c.execute(
+    )
+    for change in changes:
+
+        def rewrite(c: Connection, change: dict[str, Any] = change) -> None:
+            c.execute(
                 update(ai_execution)
                 .where(ai_execution.c.id == execution_id)
                 .values(**change)
-            ),
-        )
+            )
+
+        refused(runtime, rewrite)
 
 
 def test_ocr_options_belong_to_ocr_rows_only(

@@ -515,6 +515,7 @@ def test_start_up_refuses_a_missing_generation(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_start_up_passes_with_every_generation_held() -> None:
+    assert isinstance(deps.credential_store, DatabaseCredentialStore)
     stored(deps.credential_store)
     asyncio.run(main.check_credential_keys())
     assert prestart.main() == 0

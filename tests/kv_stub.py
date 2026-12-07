@@ -25,7 +25,7 @@ import json
 import uuid
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -86,9 +86,9 @@ class StubKv(StubVault):
 
     # --- the transport ----------------------------------------------------------------
 
-    def send(
+    def send(  # type: ignore[override]
         self, request: requests.PreparedRequest, **kwargs: Any
-    ) -> requests.Response:  # type: ignore[override]
+    ) -> requests.Response:
         url = urlsplit(request.url or "")
         base = f"/v1/{self.mount}/"
         if not url.path.startswith(base):
@@ -326,8 +326,7 @@ def age_versions(credential_id: uuid.UUID, seconds: int = 3600) -> None:
 def _json(request: requests.PreparedRequest) -> dict[str, Any]:
     if not request.body:
         return {}
-    raw = request.body.decode() if isinstance(request.body, bytes) else request.body
-    loaded = json.loads(raw)
+    loaded = json.loads(cast(str | bytes, request.body))
     return loaded if isinstance(loaded, dict) else {}
 
 
