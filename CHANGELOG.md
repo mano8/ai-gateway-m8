@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+The merged `T35a`–`T35c` hardening, the `fa-auth-m8` 2.4.0 and 2.5.0
+cascades, and the `fastapi-m8` 4.8.0 / `auth-sdk-m8` 3.4.0 floor move.
+Migration `0002` is a trigger-body replacement with no table or data change.
+
 ### Security
 
 - **The stacks trust only their own proxy** (the `fa-auth-m8` 2.4.0 cascade).
@@ -50,8 +56,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CREATE OR REPLACE FUNCTION` only, with no table or data change: a `0.2.0`
   database upgrades in place through `ai-migrate`, and the downgrade restores
   the `0001_initial` body.
-- **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.4.0` (the
-  account-security release, published and read back 2026-12-07).
+- **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.5.0` (the OAuth
+  release, published and read back 2026-12-08; `2.4.0`, the account-security
+  release, brought the proxy trust above).
+- **Dependencies**: `fastapi-m8` floor `>=4.8.0`; the lock moves narrowly to
+  `fastapi-m8` 4.8.0 and `auth-sdk-m8` 3.4.0 (both published and read back
+  2026-12-08). Through them the token's `full_name` and `avatar` are
+  normalized (an `avatar: ""` becomes `None`) and provider ids are an open
+  set. No code change for this move.
 - **Env templates** (key names only): each `auth.env.example` now carries
   every setting the `fa-auth-m8` templates document, the added ones
   commented. Secrets appear only in their `<FIELD>_FILE` form, as the rest of
