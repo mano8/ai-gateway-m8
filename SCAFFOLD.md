@@ -12,19 +12,23 @@ routes need its reader/writer/admin/superuser authentication.
 
 ## Platform pin
 
-- `fastapi-m8[db,postgres]>=4.7.0,<5.0.0` and
+- `fastapi-m8[db,postgres]>=4.8.0,<5.0.0` and
   `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`. `fastapi-m8` 4.6.0 is the published
   minor that adds the service-client guard and the internal-header re-exports;
   4.7.0 (`auth-sdk-m8` 3.3.0) lets a service client hold two secret digests
-  during a rotation (`T34c`). `ai-sdk-m8` 0.2.0 carries the signed-object
-  rule, the C-01 schemas and the management wire models; 0.3.0 adds the C-01
-  OCR digests.
-- The lock pins `fastapi-m8==4.7.0`, `auth-sdk-m8==3.3.0` and
+  during a rotation (`T34c`); 4.8.0 (`auth-sdk-m8` 3.4.0) opens the provider
+  id set and normalizes the token's `full_name` and `avatar`. `ai-sdk-m8`
+  0.2.0 carries the signed-object rule, the C-01 schemas and the management
+  wire models; 0.3.0 adds the C-01 OCR digests.
+- The lock pins `fastapi-m8==4.8.0`, `auth-sdk-m8==3.4.0` and
   `ai-sdk-m8==0.3.1`, all on PyPI. Each move was one narrow
   `pip-compile --upgrade-package` under Python 3.14: `fastapi-m8` 4.6.0 /
   `auth-sdk-m8` 3.2.1 on 2026-10-20, `ai-sdk-m8` 0.3.0 on 2026-12-05,
   `fastapi-m8` 4.6.2 / `auth-sdk-m8` 3.2.3 on 2026-12-06, `fastapi-m8`
-  4.7.0 / `auth-sdk-m8` 3.3.0 later on 2026-12-06. No other pin changed.
+  4.7.0 / `auth-sdk-m8` 3.3.0 later on 2026-12-06, `fastapi-m8` 4.8.0 /
+  `auth-sdk-m8` 3.4.0 on 2026-12-08 (by hand: neither release changed its
+  dependencies beyond the `auth-sdk-m8` floor, so only the two pins and their
+  hashes moved). No other pin changed.
 - The scaffold's earlier pin, until 2026-10-20, was `fastapi-m8==4.5.1` and
   `auth-sdk-m8==3.2.0`.
 
