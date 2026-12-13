@@ -364,8 +364,8 @@ A passed provider-side expiry is defense in depth, never proof.
 **Live proofs.** Beyond the tests cited in each section, `security-tests-m8`
 (`run --target ai-gateway`, plan step `T88`) checks these controls against
 a running stack. Its rows up to `o08` are released in `security-tests-m8`
-0.8.0; the `T34e` rows (`d02` as reworked, `d07`, `d08`) are merged on its
-`main` and not yet released. On 2026-12-07, before the `0.2.0` tag (plan
+0.8.0; the `T34e` rows (`d02` as reworked, `d07`, `d08`) and the `d08` fix
+are released in 0.9.0 (2026-12-07). On 2026-12-07, before the `0.2.0` tag (plan
 step `T35`, decision R-6), it passed on all four stacks with the release
 candidate. The candidate was built from the release-preparation branch,
 whose code is `main` `6f4ba11` (only Markdown files differ, and

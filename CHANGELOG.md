@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-08
+## [0.3.0] - 2026-12-13
 
 The merged `T35a`–`T35c` hardening, the `fa-auth-m8` 2.4.0 and 2.5.0
 cascades, and the `fastapi-m8` 4.8.0 / `auth-sdk-m8` 3.4.0 floor move.
