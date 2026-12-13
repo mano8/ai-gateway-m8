@@ -365,11 +365,12 @@ A passed provider-side expiry is defense in depth, never proof.
 (`run --target ai-gateway`, plan step `T88`) checks these controls against
 a running stack. Its rows up to `o08` are released in `security-tests-m8`
 0.8.0; the `T34e` rows (`d02` as reworked, `d07`, `d08`) and the `d08` fix
-are released in 0.9.0 (2026-12-07). On 2026-12-07, before the `0.2.0` tag (plan
-step `T35`, decision R-6), it passed on all four stacks with the release
-candidate. The candidate was built from the release-preparation branch,
-whose code is `main` `6f4ba11` (only Markdown files differ, and
-`.dockerignore` keeps them out of the image). The results:
+are released in 0.9.0 (2026-12-07). On 2026-12-13, before the `0.3.0` tag
+(plan step `T35d`), the published 0.9.0 passed on all four stacks with the
+release candidate: the release branch at `a78b3f0` (only Markdown files
+differ from its last commit, and `.dockerignore` keeps them out of the
+image), `__version__` `0.3.0` with `fastapi-m8` 4.8.0 and `auth-sdk-m8`
+3.4.0, and the issuer `fa-auth-m8` 2.5.0. The results:
 
 | Stack | Result |
 | --- | --- |
@@ -378,7 +379,9 @@ whose code is `main` `6f4ba11` (only Markdown files differ, and
 | `vault_transit_m8` | 104 passed, 1 skipped (`k01`) |
 | `vault_kv_m8` | 105 passed |
 
-`d08` ran with the fix to its own SQL guard (`security-tests-m8` #46).
+The counts equal those of the `0.2.0` candidate on 2026-12-07 (plan step
+`T35`, decision R-6, code `main` `6f4ba11`, `d08` with the fix to its own
+SQL guard, `security-tests-m8` #46) and of `T35c`'s hardening the same day.
 Earlier runs: on 2026-10-25, at commit `1b92fb7`, on `vault_transit_m8` and
 `encrypted_db_m8`; on 2026-12-05, after `T24` was merged, on `vault_kv_m8`
 (90 rows). Its rows, by section:
