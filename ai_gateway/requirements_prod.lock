@@ -29,9 +29,9 @@ anyio==4.15.1 \
     #   fastapi-m8
     #   httpx
     #   starlette
-auth-sdk-m8[config,events,fastapi,observability,security]==3.3.0 \
-    --hash=sha256:dbc6c19edb1eda8020ea9b058f521f6d167ce5d6d4369d87b0c8491528b96a11 \
-    --hash=sha256:e080beb29c952186482fafeeea31f95b6752f3c48ba4a179df030994fbab460d
+auth-sdk-m8[config,events,fastapi,observability,security]==3.4.1 \
+    --hash=sha256:0b01fe63660c0221a4428d2cf377951038ef716beb55d07717888ca69d7ed2f9 \
+    --hash=sha256:cd6ba357c1be4e9cc9c6e90803eb841c06f899a1d7e358580064fd8a1aec78f4
     # via fastapi-m8
 certifi==2026.10.19 \
     --hash=sha256:035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae \
@@ -398,9 +398,9 @@ fastapi==0.143.3 \
     # via
     #   auth-sdk-m8
     #   fastapi-m8
-fastapi-m8[db,postgres]==4.7.0 \
-    --hash=sha256:a1ddf4e7048fc51636911626dfd766c05c2937f3d5c3dafc558873763d41f96b \
-    --hash=sha256:d0234b01892df0bea033aefff191d7fdde43a190d927ec4f8abdee635a7e6ba0
+fastapi-m8[db,postgres]==4.8.1 \
+    --hash=sha256:5a9227b7a1b8cc08f98925ee92ef8fd27fd74c7acd9d65473c1d50ac28928407 \
+    --hash=sha256:610a467d7e8793e03e6f62b3e12fadbfaeb1c1cf36394d6a1612e5375771ad1b
     # via -r requirements_base.txt
 gunicorn==26.2.0 \
     --hash=sha256:62b864895d9ebff0b2f9867ba04fe811c93121596540830c9c916d0769668447 \

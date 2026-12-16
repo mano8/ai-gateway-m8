@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+The merged `T35a`–`T35c` hardening, the `fa-auth-m8` 2.4.0, 2.5.0 and 2.5.1
+cascades, and the `fastapi-m8` 4.8.1 / `auth-sdk-m8` 3.4.1 floor move.
+Migration `0002` is a trigger-body replacement with no table or data change.
+
 ### Security
 
 - **The stacks trust only their own proxy** (the `fa-auth-m8` 2.4.0 cascade).
@@ -50,8 +56,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CREATE OR REPLACE FUNCTION` only, with no table or data change: a `0.2.0`
   database upgrades in place through `ai-migrate`, and the downgrade restores
   the `0001_initial` body.
-- **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.4.0` (the
-  account-security release, published and read back 2026-12-07).
+- **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.5.1` (published
+  and read back 2026-12-15: a password over 72 bytes answers `422`, not `500`,
+  and no `422` repeats the refused value; no migration). `2.5.0`, the OAuth
+  release, and `2.4.0`, the account-security release that brought the proxy
+  trust above, precede it.
+- **Dependencies**: `fastapi-m8` floor `>=4.8.0`; the lock moves narrowly to
+  `fastapi-m8` 4.8.0 and `auth-sdk-m8` 3.4.0 (both published and read back
+  2026-12-08). Through them the token's `full_name` and `avatar` are
+  normalized (an `avatar: ""` becomes `None`) and provider ids are an open
+  set. No code change for this move.
+- **Dependencies, 2026-12-15:** `fastapi-m8` floor `>=4.8.1`; the lock moves
+  narrowly to `fastapi-m8` 4.8.1 and `auth-sdk-m8` 3.4.1 (both published and
+  read back 2026-12-15), with every new hash equal to PyPI's. Through them a
+  settings error no longer prints configuration values: `CommonSettings`
+  sets `hide_input_in_errors=True`, and the gateway's `Settings` inherits it.
+  No code change for this move.
 - **Env templates** (key names only): each `auth.env.example` now carries
   every setting the `fa-auth-m8` templates document, the added ones
   commented. Secrets appear only in their `<FIELD>_FILE` form, as the rest of
