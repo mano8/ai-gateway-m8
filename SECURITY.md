@@ -365,17 +365,11 @@ A passed provider-side expiry is defense in depth, never proof.
 (`run --target ai-gateway`, plan step `T88`) checks these controls against
 a running stack. Its rows up to `o08` are released in `security-tests-m8`
 0.8.0; the `T34e` rows (`d02` as reworked, `d07`, `d08`) and the `d08` fix
-are released in 0.9.0 (2026-12-07). On 2026-12-13, before the `0.3.0` tag
-(plan step `T35d`), the published 0.9.0 passed on all four stacks with the
-release candidate: the release branch at `a78b3f0` (only Markdown files
-differ from its last commit, and `.dockerignore` keeps them out of the
-image), `__version__` `0.3.0` with `fastapi-m8` 4.8.0 and `auth-sdk-m8`
-3.4.0, and the issuer `fa-auth-m8` 2.5.0. After that run, on 2026-12-15,
-the candidate's lock moved to `fastapi-m8` 4.8.1 and `auth-sdk-m8` 3.4.1
-(a settings error no longer prints configuration values) and its stacks to
-the issuer `fa-auth-m8` 2.5.1 (a password over 72 bytes answers `422`). Both
-are dependency-only changes; the run below predates them, and `T88` is run
-again on the moved candidate before the tag. The
+are released in 0.9.0 (2026-12-07); 0.10.0 (2026-12-14) changes no AI
+gateway row. On 2026-12-16, before the `0.3.0` tag (plan step `T35d`), the
+published 0.10.0 passed on all four stacks with the release candidate:
+`main` `f6c0c77` (PR #57 merged), `__version__` `0.3.0` with `fastapi-m8`
+4.8.1 and `auth-sdk-m8` 3.4.1, and the issuer `fa-auth-m8` 2.5.1. The
 results:
 
 | Stack | Result |
@@ -384,6 +378,14 @@ results:
 | `encrypted_db_m8` | 103 passed, 2 skipped (`t02`, `k01`) |
 | `vault_transit_m8` | 104 passed, 1 skipped (`k01`) |
 | `vault_kv_m8` | 105 passed |
+
+The first `vault_kv_m8` attempt failed `x01` without reaching a gateway
+assertion: a `docker ps` the suite runs while it waits for the restored
+database timed out after 120 s, while the host was under load from other
+work (load average about 20, the Docker daemon logging `DeadlineExceeded`). A
+fresh run of that stack alone passed 105. The same counts were recorded on
+2026-12-13 with 0.9.0 on the earlier candidate (release branch `a78b3f0`,
+`fastapi-m8` 4.8.0, `auth-sdk-m8` 3.4.0, issuer `fa-auth-m8` 2.5.0).
 
 The counts equal those of the `0.2.0` candidate on 2026-12-07 (plan step
 `T35`, decision R-6, code `main` `6f4ba11`, `d08` with the fix to its own
