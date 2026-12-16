@@ -370,7 +370,13 @@ are released in 0.9.0 (2026-12-07). On 2026-12-13, before the `0.3.0` tag
 release candidate: the release branch at `a78b3f0` (only Markdown files
 differ from its last commit, and `.dockerignore` keeps them out of the
 image), `__version__` `0.3.0` with `fastapi-m8` 4.8.0 and `auth-sdk-m8`
-3.4.0, and the issuer `fa-auth-m8` 2.5.0. The results:
+3.4.0, and the issuer `fa-auth-m8` 2.5.0. After that run, on 2026-12-15,
+the candidate's lock moved to `fastapi-m8` 4.8.1 and `auth-sdk-m8` 3.4.1
+(a settings error no longer prints configuration values) and its stacks to
+the issuer `fa-auth-m8` 2.5.1 (a password over 72 bytes answers `422`). Both
+are dependency-only changes; the run below predates them, and `T88` is run
+again on the moved candidate before the tag. The
+results:
 
 | Stack | Result |
 | --- | --- |
