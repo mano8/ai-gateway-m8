@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.5.2`,
+  published and read back 2026-12-17. It carries `D-X13-3`
+  ([fa-auth-m8#161](https://github.com/mano8/fa-auth-m8/issues/161)): a
+  cancelled or failed provider sign-in, such as a cancelled Google consent,
+  returns to the client's `#auth_error` instead of stopping on a `422`. No
+  migration and no settings key.
+
 ## [0.3.0] - 2026-12-13
 
 The merged `T35a`–`T35c` hardening, the `fa-auth-m8` 2.4.0, 2.5.0 and 2.5.1
