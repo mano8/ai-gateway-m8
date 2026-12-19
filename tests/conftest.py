@@ -194,6 +194,13 @@ _paths_mod.find_dotenv = _real_find_dotenv
 #: Roles whose canonical ``is_superuser`` claim is true.
 SUPERUSER_ROLES = frozenset({"superadmin"})
 
+#: Default lifetime of a test token. Several modules mint their bearers at
+#: import time (``SU = bearer("superadmin")``), which is when pytest collects
+#: them, so a token must outlive the whole run, not one test: a full local run
+#: takes several minutes longer than CI's. Tests about expiry pass
+#: ``expires_in`` explicitly.
+TEST_TOKEN_LIFETIME = timedelta(hours=2)
+
 
 def access_token(
     role: str,
@@ -201,7 +208,7 @@ def access_token(
     issuer: str = TEST_ISSUER,
     audience: str = TEST_AUDIENCE,
     secret: str = ACCESS_SECRET,
-    expires_in: timedelta = timedelta(minutes=5),
+    expires_in: timedelta = TEST_TOKEN_LIFETIME,
     subject: uuid.UUID | None = None,
     **extra: Any,
 ) -> str:
