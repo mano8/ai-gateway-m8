@@ -15,5 +15,7 @@ debugpy>=1.8.20
 # publishes that day, and a minor can widen the default rule set.
 ruff==0.17.0
 mypy>=2.4.1
+# lizard pinned exactly: its metrics define the CI complexity gate.
+lizard==1.26.1
 bandit>=1.9.4
 pip-audit>=2.10.1
