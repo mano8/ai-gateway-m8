@@ -28,7 +28,12 @@ from ai_gateway.core.spool_check import (
     lock_self_test,
 )
 from ai_sdk_m8.schemas import AiErrorCode
-from conftest import ADMISSION_LIMITS, HEALTH_DETAIL, PRODUCTION_DESTINATIONS
+from conftest import (
+    ADMISSION_LIMITS,
+    HEALTH_DETAIL,
+    MEDIA_SERVICE,
+    PRODUCTION_DESTINATIONS,
+)
 
 PREFIX = settings.API_PREFIX
 
@@ -164,22 +169,12 @@ def test_skew_above_the_bound_degrades_health(client: TestClient, skewed: None) 
 def test_skew_above_the_bound_turns_execution_into_a_typed_503(
     client: TestClient, skewed: None
 ) -> None:
-    from ai_gateway.app.routes import execution
-
-    execution.router.add_api_route("/__probe", lambda: {"ok": True}, methods=["POST"])
-    try:
-        main.app.include_router(execution.router, prefix=PREFIX)
-        response = client.post(
-            f"{PREFIX}{execution.router.prefix}/__probe",
-            headers={JOB_CONTEXT_HEADER: "a.b"},
-        )
-    finally:
-        execution.router.routes.pop()
-        main.app.router.routes[:] = [
-            r
-            for r in main.app.router.routes
-            if getattr(r, "path", "") != f"{PREFIX}{execution.router.prefix}/__probe"
-        ]
+    # The service client authenticates first (T35e); the skew refusal follows,
+    # before the job context is read.
+    response = client.post(
+        f"{PREFIX}/v1/execute/embed",
+        headers={**MEDIA_SERVICE.headers(), JOB_CONTEXT_HEADER: "a.b"},
+    )
     assert response.status_code == 503
     assert response.headers["retry-after"] == "30"
     body = response.json()

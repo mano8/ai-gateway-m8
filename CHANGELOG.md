@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **Execution (`T35e`)**: every execution route authenticates the service
+  client (a digest compare against `AI_SERVICE_CLIENTS`) before the
+  clock-skew and restore guards run. An anonymous, wrongly authenticated or
+  out-of-scope request is answered `401 unauthorized` or `403
+  forbidden_scope` without opening a database connection or reading the
+  spool high-water file. The refusal codes are unchanged. An authenticated
+  request under clock skew or a restore hold is refused as before.
+
 ### Changed
 
 - **Dependencies (settings `SV10`)**: `fastapi-m8` floor `>=4.10.0`; the lock
