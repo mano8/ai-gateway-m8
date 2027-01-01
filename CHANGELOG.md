@@ -8,6 +8,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Dependencies (settings `SV10`)**: `fastapi-m8` floor `>=4.10.0`; the lock
+  moves narrowly to `fastapi-m8` 4.10.0 and `auth-sdk-m8` 3.6.2 (both
+  published). **Operator action required:**
+  - an unknown key in the `AI_` (or any other settings) namespace now
+    refuses startup. The gateway's own test keys, `AI_GATEWAY_TEST_*` and
+    `AI_GATEWAY_LIVE_*`, are reserved and allowed;
+  - a value that *contains* `changethis`, in any case and any field, nested
+    values included, refuses startup. This is auth-sdk-m8's rule, and it
+    replaces the gateway's exact-match check on `AI_*` fields;
+  - two secret settings with the same value refuse startup in every
+    environment, not only under `production`/strict. This is auth-sdk-m8's
+    rule, and it replaces the gateway's own check;
+  - plain `http://` to a dotted host, such as `INTROSPECTION_URL`, needs
+    `ALLOW_INTERNAL_HTTP=true`. A single-label service name or `localhost`
+    does not, and the production stacks already set it;
+  - `ALLOWED_HOSTS` is required under `production` (fastapi-m8 4.10). The
+    four production templates already set it.
+- **Settings**: `secret_fields` lists each secret once. `SECRET_KEY`,
+  `PRIVATE_API_SECRET`, `EVENT_SIGNING_KEY` and the health and metrics
+  credentials are inherited; the duplicate entries made auth-sdk-m8 report
+  "`SECRET_KEY` reuses the value of `SECRET_KEY`".
+- **Tests**: auth-sdk-m8's settings audit runs over the class
+  (`tests/test_settings_audit.py`). The vector and environment audits pass.
+  The classification of the gateway's own fields is pending: fastapi-m8 does
+  not re-export the validation-class markers yet, and service code may not
+  import auth-sdk-m8.
+
 - **Compose**: the four stacks pin `tepochtli/fa-auth-m8:2.5.2`,
   published and read back 2026-12-17. It carries `D-X13-3`
   ([fa-auth-m8#161](https://github.com/mano8/fa-auth-m8/issues/161)): a

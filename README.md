@@ -287,7 +287,9 @@ lease and a minute).
 Copy `ai_gateway/.env.example` to `ai_gateway/.env` and replace every
 `changethis`, or delete a line to take the key's default. Every gateway key
 (`AI_*`) is listed there; an unknown key, a missing required key and a
-remaining placeholder all fail at startup. Secrets can be mounted as files
+value that contains the placeholder, in any field and any case, all fail at
+startup (auth-sdk-m8's rules). The test harness's own keys use the reserved
+prefixes `AI_GATEWAY_TEST_` and `AI_GATEWAY_LIVE_`, which no setting may use. Secrets can be mounted as files
 (`<FIELD>_FILE=/run/secrets/<name>`); keys always are.
 
 The settings refuse to boot on any contradiction they can see:
@@ -297,8 +299,8 @@ The settings refuse to boot on any contradiction they can see:
   32 bytes, or readable by group or others; `vault_transit` or `vault`
   without the address, auth method and auth files; a non-`https` Vault address
   under `production`/strict;
-- the same key in two key files, or (under `production`/strict) the same
-  secret value for two purposes;
+- the same key in two key files, or the same secret value for two purposes
+  (in every environment);
 - an `AI_SERVICE_CLIENTS` entry with a plaintext secret, more than two
   secret digests (two only while a rotation overlaps, `SECURITY.md` *Key
   rotation: service-client secrets*), a repeated digest, an unknown scope,

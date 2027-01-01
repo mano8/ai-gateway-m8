@@ -277,6 +277,9 @@ def test_docs_and_openapi_are_absent_under_production(
 ) -> None:
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("AI_USER_BYOK_ENABLED", "true")
+    # fastapi-m8 4.10 refuses to build a production app without it (R10);
+    # TestClient sends Host: testserver.
+    monkeypatch.setenv("ALLOWED_HOSTS", "testserver")
     for key, value in {**ADMISSION_LIMITS, **PRODUCTION_DESTINATIONS}.items():
         monkeypatch.setenv(key, value)
     production = Settings(_env_file=None)  # type: ignore[call-arg]

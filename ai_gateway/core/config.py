@@ -54,9 +54,6 @@ from .setting_parsers import (
     valid_port,
 )
 
-#: The fleet's placeholder; refused in every gateway field and every secret.
-PLACEHOLDER: Final = "changethis"
-
 #: Grace the scheduler adds before settling a context row, a ``dispatching``
 #: row or a spool lease (D-24). Every clock-skew bound must stay within it.
 SWEEPER_GRACE_SECONDS: Final = 30
@@ -97,16 +94,23 @@ class Settings(ConsumerServiceSettings):
 
     ENV_FILE_DIR: Path = Path(__file__).resolve().parent.parent
 
-    #: Fleet secrets plus the gateway's: none may hold the placeholder.
+    #: The fleet's secrets (``SECRET_KEY``, ``PRIVATE_API_SECRET``,
+    #: ``EVENT_SIGNING_KEY``, the health and metrics credentials, ...) plus the
+    #: gateway's service-client registry, each name once. The SDK's rules
+    #: cover them: the placeholder is refused in every field and nested value,
+    #: and no two secret values may be equal, in every environment.
     secret_fields: ClassVar[list[str]] = [
         *ConsumerServiceSettings.secret_fields,
-        "SECRET_KEY",
-        "PRIVATE_API_SECRET",
-        "EVENT_SIGNING_KEY",
-        "HEALTH_DETAIL_CREDENTIAL",
-        "METRICS_SCRAPE_CREDENTIAL",
         "AI_SERVICE_CLIENTS",
     ]
+
+    #: Keys the gateway's own tests and live-stack harness set in the ``AI_``
+    #: namespace. auth-sdk-m8 refuses an unknown key of a settings namespace
+    #: at startup; these prefixes are allowed, and no field may use one.
+    RESERVED_ENV_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "AI_GATEWAY_TEST_",
+        "AI_GATEWAY_LIVE_",
+    )
 
     SERVICE_VERSION: str = __version__
     CONTRACT_NAME: str | None = "ai-gateway-m8"
@@ -336,20 +340,6 @@ class Settings(ConsumerServiceSettings):
     # ── boot refusals ────────────────────────────────────────────────────────
 
     @model_validator(mode="after")
-    def _refuse_gateway_placeholders(self) -> Settings:
-        """No gateway key may keep the ``changethis`` placeholder."""
-        for name in type(self).model_fields:
-            if not name.startswith("AI_"):
-                continue
-            value = getattr(self, name)
-            if (
-                isinstance(value, str | Path)
-                and str(value).strip().lower() == PLACEHOLDER
-            ):
-                raise ValueError(f"{name} still holds the {PLACEHOLDER!r} placeholder")
-        return self
-
-    @model_validator(mode="after")
     def _refuse_api_key_principals(self) -> Settings:
         """No gateway route accepts an API-key principal (D-05, D-08)."""
         if self.API_KEY_INTROSPECTION_ENABLED:
@@ -564,26 +554,6 @@ class Settings(ConsumerServiceSettings):
                         f"{key.path} and {other.path} hold the same key: every key "
                         "generation and purpose needs its own"
                     )
-
-    @model_validator(mode="after")
-    def _refuse_reused_secrets(self) -> Settings:
-        """Under production/strict, no secret value serves two purposes."""
-        if not self.is_production:
-            return self
-        seen: dict[str, str] = {}
-        for name in self.secret_fields:
-            value = getattr(self, name, None)
-            if value is None or name == "AI_SERVICE_CLIENTS":
-                continue
-            raw = (
-                value.get_secret_value()
-                if hasattr(value, "get_secret_value")
-                else value
-            )
-            if raw in seen:
-                raise ValueError(f"{name} reuses the value of {seen[raw]}")
-            seen[raw] = name
-        return self
 
     def _receipt_seed_missing(self) -> bool:
         """OCR on the web service without a seed (the scheduler signs nothing)."""
