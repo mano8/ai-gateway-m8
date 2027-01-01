@@ -19,7 +19,7 @@
 # fixes its release SBOM only. Both are pinned in the hash lock with a narrow
 # `pip-compile --upgrade-package` move once each is on PyPI.
 fastapi-m8[db,postgres]>=4.10.0,<5.0.0
-ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0
+ai-sdk-m8[jobcontext]>=0.3.2,<0.4.0
 uvicorn>=0.54.0
 
 alembic>=1.18.4
