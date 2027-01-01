@@ -1652,7 +1652,9 @@ Tests:
 Settings refuse unknown keys, placeholders and missing required keys at
 startup, and every contradiction they can see (README *Configuration*).
 Keys are always files, mode-checked, never environment values; a secret
-reused across two purposes refuses boot under production/strict. Service
+reused across two purposes refuses boot in every environment (auth-sdk-m8's
+rule, which also refuses a value that contains the placeholder in any field,
+nested values included). Service
 code cannot import `auth-sdk-m8` directly; it uses `fastapi-m8`'s
 re-exports.
 
@@ -1660,7 +1662,8 @@ Tests:
 `test_settings.py::test_an_unknown_key_in_the_env_file_is_refused`,
 `test_settings.py::test_import_fails_fast_on_an_incomplete_environment`,
 `test_settings_refusals.py::test_a_placeholder_gateway_value_is_refused`,
-`test_settings_refusals.py::test_a_reused_secret_is_refused_under_production`,
+`test_settings_refusals.py::test_a_reused_secret_is_refused_in_every_environment`,
+`test_settings_audit.py::test_the_audit_reports_only_the_known_gaps`,
 `test_settings_refusals.py::test_user_byok_must_be_explicit_under_production`,
 `test_repository.py::test_no_service_module_imports_auth_sdk_m8`,
 `test_repository.py::test_every_gateway_placeholder_is_changethis`.

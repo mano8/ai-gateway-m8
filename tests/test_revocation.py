@@ -21,7 +21,9 @@ from ai_gateway.core.config import Settings
 from conftest import bearer
 from fastapi_m8 import build_auth_deps
 
-INTROSPECTION_URL = "http://issuer.test.invalid/user/private/v1/jti-status"
+# A single-label service name: plain http to a dotted host needs
+# ALLOW_INTERNAL_HTTP (auth-sdk-m8 3.6). The issuer is never reached (patched).
+INTROSPECTION_URL = "http://auth_user_service/user/private/v1/jti-status"
 SUBJECT = uuid.UUID("00000000-0000-0000-0000-0000000000a3")
 
 

@@ -284,33 +284,47 @@ def test_vault_token_file_must_be_a_safe_token(build: Build) -> None:
         ("AI_DATA_CLASS_POLICY", "CHANGETHIS"),
         ("AI_CREDENTIAL_FINGERPRINT_PREVIOUS_KEY_FILE", "changethis"),
         ("AI_SERVICE_CLIENTS", "changethis"),
+        # auth-sdk-m8's rule: a value that contains it, in any case.
+        ("AI_VAULT_ADDR", "https://changethis.example:8200"),
+        ("AI_VAULT_KV_PATH_PREFIX", "ai/ChangeThis"),
     ],
 )
 def test_a_placeholder_gateway_value_is_refused(
     build: Build, key: str, value: str
 ) -> None:
-    refused(build, "changethis|Insecure default", **{key: value})
+    refused(build, rf"Placeholder value 'changethis' in {key}\b", **{key: value})
 
 
 def test_a_placeholder_fleet_secret_is_refused(build: Build) -> None:
-    refused(build, "Insecure default", PRIVATE_API_SECRET="changethis")
-
-
-def test_a_reused_secret_is_refused_under_production(build: Build) -> None:
-    same = "Reused-Secret-Value-1234567890-abcdef"
-    overrides = {
-        "PRIVATE_API_SECRET": same,
-        "EVENT_SIGNING_KEY": same,
-        "AI_USER_BYOK_ENABLED": "true",
-        **PRODUCTION_DESTINATIONS,
-    }
-    build(**overrides)
     refused(
         build,
-        "EVENT_SIGNING_KEY reuses the value of PRIVATE_API_SECRET",
-        ENVIRONMENT="production",
-        **overrides,
+        r"Placeholder value 'changethis' in PRIVATE_API_SECRET\b",
+        PRIVATE_API_SECRET="changethis",
     )
+
+
+@pytest.mark.parametrize("environment", ["local", "production"])
+def test_a_reused_secret_is_refused_in_every_environment(
+    build: Build, environment: str
+) -> None:
+    same = "Reused-Secret-Value-1234567890-abcdef"
+    refused(
+        build,
+        "Secret values must be distinct; reused by EVENT_SIGNING_KEY and "
+        "PRIVATE_API_SECRET",
+        ENVIRONMENT=environment,
+        PRIVATE_API_SECRET=same,
+        EVENT_SIGNING_KEY=same,
+        AI_USER_BYOK_ENABLED="true",
+        **ADMISSION_LIMITS,
+        **PRODUCTION_DESTINATIONS,
+    )
+
+
+def test_each_secret_field_is_listed_once() -> None:
+    names = Settings.secret_fields
+    assert len(names) == len(set(names))
+    assert "AI_SERVICE_CLIENTS" in names
 
 
 # --- callers, users and policy -----------------------------------------------
