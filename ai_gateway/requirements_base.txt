@@ -17,7 +17,7 @@ fastapi-m8[db,postgres]>=4.8.1,<5.0.0
 ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0
 uvicorn>=0.54.0
 
-alembic>=1.18.4
+alembic>=1.20.1
 
 # Envelope encryption of provider credentials (AES-256-GCM, D-23); the fleet
 # floor auth-sdk-m8 already requires.
