@@ -7,7 +7,9 @@ execution route is registered on a router built by :func:`build_execution_router
 which attaches :func:`require_job_context` to the whole router so no route can
 be added without it.
 
-Every execution route also refuses to run while the application and
+The service client is authenticated first, before any guard opens a
+database connection or reads a file (:func:`require_service_client`). Every
+execution route then refuses to run while the application and
 database clocks disagree by more than ``AI_MAX_CLOCK_SKEW_SECONDS``: every
 lease and deadline is a database-clock predicate, so a skewed process answers
 the typed ``503 clock_skew_exceeded`` instead (D-24). It refuses with ``503
@@ -15,7 +17,7 @@ restore_detected`` while its database is behind the spool's high-water or a
 restore is held (:mod:`~ai_gateway.core.restore_state`); the reservation
 transaction re-checks the hold.
 
-:func:`require_job_context`, in order:
+:func:`require_service_client`, in order:
 
 1. takes the route's capability from the SDK route table
    (:data:`ROUTE_CAPABILITIES`); a route outside it is refused, so a new
@@ -23,9 +25,12 @@ transaction re-checks the hold.
 2. authenticates the service client through the ``fastapi-m8`` guard bound to
    ``AI_SERVICE_CLIENTS`` with that capability's ``execute:`` scope (R-07):
    ``401 unauthorized`` for a missing, unknown or wrong credential, ``403
-   forbidden_scope`` for a client without the scope;
-3. verifies ``X-AI-Job-Context`` (C-03): ``401 context_missing`` when absent,
-   otherwise ``context_invalid`` / ``context_expired``.
+   forbidden_scope`` for a client without the scope. A digest compare: no
+   database connection, no file read.
+
+:func:`require_job_context` then verifies ``X-AI-Job-Context`` (C-03) for
+that client: ``401 context_missing`` when absent, otherwise
+``context_invalid`` / ``context_expired``.
 
 It returns the :class:`~ai_gateway.core.job_context.JobContextPrincipal`;
 an endpoint receives the same, computed once, through :data:`JobContextDep`.
@@ -88,15 +93,54 @@ def authenticate_service_client(
         raise GatewayError(code) from None
 
 
-def require_job_context(request: Request) -> JobContextPrincipal:
+def require_service_client(request: Request) -> str:
     """
-    Authenticate the service client and verify its job context.
+    Authenticate the service client for the route's capability, with no I/O.
 
     Parameters
     ----------
     request
-        The incoming request. Only the service-client and job-context
-        headers are read; the ``Authorization`` header never is.
+        The incoming request. Only the service-client headers are read; the
+        ``Authorization`` header never is.
+
+    Returns
+    -------
+    str
+        The authenticated client id.
+
+    Raises
+    ------
+    GatewayError
+        ``context_invalid`` for an undeclared route, ``unauthorized`` or
+        ``forbidden_scope`` for the credential (see the module docstring).
+
+    """
+    from ai_gateway.core.deps import (  # noqa: PLC0415 - built once at import
+        execution_client_guards,
+    )
+
+    return authenticate_service_client(
+        execution_client_guards[route_capability(request)], request
+    )
+
+
+#: The authenticated service client of an execution request.
+ServiceClientDep = Annotated[str, Depends(require_service_client)]
+
+
+def require_job_context(
+    request: Request, client_id: ServiceClientDep
+) -> JobContextPrincipal:
+    """
+    Verify the job context the authenticated service client presents.
+
+    Parameters
+    ----------
+    request
+        The incoming request. Only the job-context header is read here.
+    client_id
+        The client :func:`require_service_client` authenticated, computed once
+        per request.
 
     Returns
     -------
@@ -110,19 +154,12 @@ def require_job_context(request: Request) -> JobContextPrincipal:
         Every refusal, typed (see the module docstring).
 
     """
-    from ai_gateway.core.deps import (  # noqa: PLC0415 - built once at import
-        execution_client_guards,
-        job_contexts,
-    )
+    from ai_gateway.core.deps import job_contexts  # noqa: PLC0415
 
-    capability = route_capability(request)
-    client_id = authenticate_service_client(
-        execution_client_guards[capability], request
-    )
     return job_contexts.verify(
         request.headers.get(JOB_CONTEXT_HEADER),
         presenter=client_id,
-        capability=capability,
+        capability=route_capability(request),
     )
 
 
@@ -166,13 +203,14 @@ def build_execution_router(
     """
     Return a router whose every route runs the execution guards.
 
-    The clock-skew guard runs first, then the restore guard, then
-    :func:`require_job_context`.
+    :func:`require_service_client` runs first, so an unauthenticated request
+    is refused before any database connection or file read; then the
+    clock-skew guard, the restore guard and :func:`require_job_context`.
 
     Parameters
     ----------
     gate
-        An optional dependency run before both guards — a route family that
+        An optional dependency run before every guard — a route family that
         is not served answers before any credential is read.
     **kwargs
         Forwarded to :class:`fastapi.APIRouter`, except ``dependencies``, which
@@ -193,6 +231,7 @@ def build_execution_router(
     if "dependencies" in kwargs:
         raise TypeError("execution routers own their dependencies")
     guards = [
+        Depends(require_service_client),
         Depends(require_clock_within_bound),
         Depends(require_restore_clear),
         Depends(require_job_context),
@@ -207,10 +246,12 @@ __all__ = [
     "JOB_CONTEXT_HEADER",
     "ROUTE_CAPABILITIES",
     "JobContextDep",
+    "ServiceClientDep",
     "authenticate_service_client",
     "build_execution_router",
     "require_clock_within_bound",
     "require_job_context",
     "require_restore_clear",
+    "require_service_client",
     "route_capability",
 ]
